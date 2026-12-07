@@ -366,6 +366,10 @@ export default function ReportesModule() {
         sheet.getCell(`E${rowNumber}`).value = pagado ? fechaExcel(pago.fecha_pago) : null;
         sheet.getCell(`F${rowNumber}`).value = saldo;
         sheet.getCell(`G${rowNumber}`).value = null;
+        for (let col = 1; col <= 6; col += 1) {
+          const cell = sheet.getCell(rowNumber, col);
+          cell.font = { ...cell.font, bold: true };
+        }
       });
 
       const lastRow = Math.max(32, 6 + pagosPrestamo.length);
@@ -380,7 +384,15 @@ export default function ReportesModule() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `Control_Prestamo_Socio_${selectedSocio.id_socio}_${prestamo.id_prestamo}.xlsx`;
+      const nombreArchivoSocio = nombreCompleto
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '');
+      const ahora = new Date();
+      const fechaDescarga = `${String(ahora.getDate()).padStart(2, '0')}${String(ahora.getMonth() + 1).padStart(2, '0')}${ahora.getFullYear()}`;
+      link.download = `control_prestamo_${nombreArchivoSocio}_${fechaDescarga}.xlsx`;
       document.body.appendChild(link);
       link.click();
       link.remove();
