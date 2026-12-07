@@ -25,6 +25,39 @@ const avatarFallback = (socio) => {
   return `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=0f766e&color=fff&size=160`;
 };
 
+const ProfileIcon = ({ name }) => {
+  let shape;
+  switch (name) {
+    case 'person':
+      shape = <><circle cx="12" cy="8" r="3.5" /><path d="M5 20c.7-3.4 3-5 7-5s6.3 1.6 7 5" /></>;
+      break;
+    case 'mail':
+      shape = <><rect x="3.5" y="5" width="17" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>;
+      break;
+    case 'phone':
+      shape = <path d="M7 3.8h3l1.4 4-2 1.6a15 15 0 0 0 5.2 5.2l1.6-2 4 1.4v3c0 1.1-.9 2-2 2A15.2 15.2 0 0 1 5 5.8c0-1.1.9-2 2-2Z" />;
+      break;
+    case 'map':
+      shape = <><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z" /><circle cx="12" cy="10" r="2.2" /></>;
+      break;
+    case 'postal':
+      shape = <><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z" /><path d="m4.5 8 7.5 4 7.5-4M12 12v8.5" /></>;
+      break;
+    case 'calendar':
+      shape = <><rect x="4" y="5" width="16" height="15" rx="2" /><path d="M8 3v4m8-4v4M4 10h16" /></>;
+      break;
+    case 'member':
+      shape = <><rect x="3.5" y="5" width="17" height="14" rx="2" /><circle cx="9" cy="11" r="2" /><path d="M6 16c.5-1.5 1.4-2 3-2s2.5.5 3 2m2-5h3m-3 3h3" /></>;
+      break;
+    case 'shield':
+      shape = <><path d="M12 3 19 6v5c0 4.5-3 7.8-7 10-4-2.2-7-5.5-7-10V6l7-3Z" /><path d="m9 12 2 2 4-4" /></>;
+    default:
+      shape = <><circle cx="12" cy="12" r="8" /><path d="M12 8v8m-4-4h8" /></>;
+  }
+
+  return <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{shape}</svg>;
+};
+
 const SocioPortalModule = ({ currentUser, onLogout }) => {
   const idSocio = currentUser?.id_socio || localStorage.getItem('id_socio');
   const [active, setActive] = useState('inicio');
@@ -35,6 +68,8 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
   const [prestamos, setPrestamos] = useState([]);
   const [pagos, setPagos] = useState([]);
   const [afore, setAfore] = useState(null);
+  const [aportacionesAfore, setAportacionesAfore] = useState([]);
+  const [errorAfore, setErrorAfore] = useState('');
 
   useEffect(() => {
     const cargar = async () => {
@@ -46,6 +81,9 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
 
       try {
         setLoading(true);
+        setErrorAfore('');
+        setAfore(null);
+        setAportacionesAfore([]);
         const socioRes = await fetch(
           `${SUPABASE_URL}/rest/v1/socios?id_socio=eq.${idSocio}&select=*`,
           { headers }
@@ -77,12 +115,29 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
         }
 
         if (socioActual?.email) {
-          const aforeRes = await fetch(
-            `${SUPABASE_URL}/rest/v1/afore_afiliados?email=eq.${encodeURIComponent(socioActual.email)}&select=*`,
-            { headers }
-          );
-          const aforeData = await aforeRes.json();
-          setAfore(aforeData?.[0] || null);
+          try {
+            const aforeRes = await fetch(
+              `${SUPABASE_URL}/rest/v1/afore_afiliados?email=eq.${encodeURIComponent(socioActual.email)}&select=*`,
+              { headers }
+            );
+            if (!aforeRes.ok) throw new Error('No se encontró la información de afiliación AFORE.');
+            const aforeData = await aforeRes.json();
+            const aforeActual = aforeData?.[0] || null;
+            setAfore(aforeActual);
+
+            if (aforeActual?.id_afiliado) {
+              const aportacionesRes = await fetch(
+                `${SUPABASE_URL}/rest/v1/ahorro_afore?id_afiliado=eq.${aforeActual.id_afiliado}&select=*&order=fecha_hora.desc`,
+                { headers }
+              );
+              if (!aportacionesRes.ok) throw new Error('No se pudieron cargar las aportaciones AFORE.');
+              const aportacionesData = await aportacionesRes.json();
+              setAportacionesAfore(Array.isArray(aportacionesData) ? aportacionesData : []);
+            }
+          } catch (errorAforeCarga) {
+            console.error('Error cargando la información AFORE del socio:', errorAforeCarga);
+            setErrorAfore('No fue posible cargar el detalle de tus aportaciones AFORE.');
+          }
         }
       } catch (e) {
         setError('No fue posible cargar tu información. Intenta nuevamente.');
@@ -99,6 +154,11 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
     [ahorros]
   );
 
+  const saldoAfore = useMemo(
+    () => aportacionesAfore.reduce((sum, item) => sum + Number(item.ahorro_aportado || 0), 0),
+    [aportacionesAfore]
+  );
+
   const prestamosActivos = useMemo(
     () => prestamos.filter((p) => !['liquidado', 'cancelado'].includes(String(p.estatus || '').toLowerCase())),
     [prestamos]
@@ -111,6 +171,7 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
   }, [pagos]);
 
   const ultimoAhorro = ahorros[0] || null;
+  const ultimaAportacionAfore = aportacionesAfore[0] || null;
   const nombreCompleto = socio
     ? `${socio.nombre || ''} ${socio.apellido_paterno || ''} ${socio.apellido_materno || ''}`.replace(/\s+/g, ' ').trim()
     : currentUser?.name || 'Socio';
@@ -189,7 +250,17 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
       {afore && (
         <button onClick={() => setActive('afore')} className="w-full text-left bg-gradient-to-r from-indigo-950 to-blue-800 text-white rounded-2xl p-5 shadow-lg">
           <div className="flex items-center justify-between gap-4">
-            <div><p className="text-blue-200 text-sm">Tu AFORE</p><p className="text-xl font-bold">Consulta tu información para el retiro</p></div>
+            <div>
+              <p className="text-blue-200 text-sm">Mi AFORE · total acumulado</p>
+              <p className="text-2xl font-bold mt-1">{errorAfore ? 'No disponible' : money(saldoAfore)}</p>
+              <p className="text-blue-100 text-xs mt-1">
+                {errorAfore
+                  ? 'No se pudo consultar el historial AFORE'
+                  : ultimaAportacionAfore
+                  ? `Última aportación: ${dateText(ultimaAportacionAfore.fecha_hora || ultimaAportacionAfore.fecha)}`
+                  : 'Aún no tienes aportaciones registradas'}
+              </p>
+            </div>
             <span className="text-2xl">→</span>
           </div>
         </button>
@@ -402,25 +473,115 @@ const MisPrestamos = () => (
     </div>
   );
 
-  const Perfil = () => (
-    <div className="space-y-4">
-      <div><h2 className="text-2xl font-bold text-slate-900">Mi perfil</h2><p className="text-slate-600">Información asociada a tu cuenta.</p></div>
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 grid grid-cols-1 md:grid-cols-2 gap-5">
-        {[['Número de socio', socio?.id_socio], ['Nombre completo', nombreCompleto], ['Correo', socio?.email], ['Teléfono', socio?.telefono], ['Dirección', socio?.direccion], ['Código postal', socio?.cp], ['Fecha de nacimiento', dateText(socio?.fecha_nacimiento)], ['Miembro desde', dateText(socio?.miembro_desde)]].map(([label, value]) => (
-          <div key={label}><p className="text-xs text-slate-500">{label}</p><p className="font-semibold text-slate-900 break-words">{value || 'Sin información'}</p></div>
-        ))}
+  const Perfil = () => {
+    const campos = [
+      { label: 'Número de socio', value: socio?.id_socio, icon: 'member' },
+      { label: 'Nombre completo', value: nombreCompleto, icon: 'person' },
+      { label: 'Correo', value: socio?.email, icon: 'mail' },
+      { label: 'Teléfono', value: socio?.telefono, icon: 'phone' },
+      { label: 'Dirección', value: socio?.direccion, icon: 'map' },
+      { label: 'Código postal', value: socio?.cp, icon: 'postal' },
+      { label: 'Fecha de nacimiento', value: dateText(socio?.fecha_nacimiento), icon: 'calendar' },
+      { label: 'Miembro desde', value: dateText(socio?.miembro_desde), icon: 'calendar' },
+      { label: 'Número de afiliado AFORE', value: afore?.id_afiliado || (errorAfore ? 'No disponible' : 'Sin afiliación'), icon: 'member' },
+      { label: 'Estatus de afiliación AFORE', value: afore?.estatus || (errorAfore ? 'No disponible' : 'No asociada'), icon: 'shield' },
+    ];
+    const fotoPerfil = socio?.foto_url || afore?.foto_url || avatarFallback(socio);
+
+    return (
+      <div className="space-y-5">
+        <section className="bg-white rounded-3xl border border-slate-200 p-6 text-center shadow-sm">
+          <img
+            src={fotoPerfil}
+            alt={`Foto de ${nombreCompleto}`}
+            onError={(event) => {
+              event.currentTarget.onerror = null;
+              event.currentTarget.src = avatarFallback(socio);
+            }}
+            className="w-24 h-24 mx-auto rounded-full object-cover border-4 border-emerald-100 shadow-md"
+          />
+          <h2 className="mt-3 text-2xl font-bold text-slate-900">Mi perfil</h2>
+          <p className="text-slate-600">Información asociada a tu cuenta.</p>
+        </section>
+
+        <section className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-sm">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {campos.map(({ label, value, icon }) => (
+              <div key={label} className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 min-w-0">
+                <span className="w-10 h-10 shrink-0 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <ProfileIcon name={icon} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs text-slate-500">{label}</p>
+                  <p className="font-semibold text-slate-900 break-words">{value || 'Sin información'}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
-    </div>
-  );
+    );
+  };
 
   const Afore = () => (
-    <div className="space-y-4">
-      <div><h2 className="text-2xl font-bold text-slate-900">Mi AFORE</h2><p className="text-slate-600">Información de tu afiliación para el retiro.</p></div>
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 grid grid-cols-1 md:grid-cols-2 gap-5">
-        {afore ? Object.entries({ 'Número de afiliado': afore.id_afiliado, 'Nombre': `${afore.nombre || ''} ${afore.apellido_paterno || ''} ${afore.apellido_materno || ''}`, 'Correo': afore.email, 'Teléfono': afore.telefono, 'Estatus': afore.estatus }).map(([label, value]) => (
-          <div key={label}><p className="text-xs text-slate-500">{label}</p><p className="font-semibold text-slate-900">{value || 'Sin información'}</p></div>
-        )) : <p className="text-slate-500">No tienes una afiliación AFORE asociada.</p>}
+    <div className="space-y-5">
+      <div>
+        <h2 className="text-2xl font-bold text-slate-900">Mi AFORE</h2>
+        <p className="text-slate-600">Consulta el total acumulado y las fechas de tus aportaciones.</p>
       </div>
+
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-950 via-blue-900 to-teal-700 p-6 text-white shadow-xl">
+        <div className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-white/10" />
+        <div className="relative flex items-start justify-between gap-4">
+          <div>
+            <p className="text-blue-100 text-sm">Total acumulado en tu AFORE</p>
+            <p className="mt-2 text-3xl md:text-4xl font-extrabold">{errorAfore ? 'No disponible' : money(saldoAfore)}</p>
+            <p className="mt-2 text-sm text-blue-100">
+              {aportacionesAfore.length} {aportacionesAfore.length === 1 ? 'aportación registrada' : 'aportaciones registradas'}
+            </p>
+          </div>
+          <span className="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center text-2xl shrink-0" aria-hidden="true">📈</span>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <div>
+          <h3 className="text-lg font-bold text-slate-900">Historial de aportaciones</h3>
+          <p className="text-sm text-slate-500">Fechas y montos registrados en tu cuenta.</p>
+        </div>
+
+        {errorAfore ? (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-amber-800 text-sm">{errorAfore}</div>
+        ) : aportacionesAfore.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-slate-500">
+            Aún no tienes aportaciones AFORE registradas.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {aportacionesAfore.map((movimiento, index) => (
+              <article
+                key={movimiento.id_ahorro_afore || movimiento.id_ahorro || `${movimiento.id_afiliado}-${movimiento.fecha_hora}-${index}`}
+                className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span className="w-10 h-10 shrink-0 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center text-xl" aria-hidden="true">💰</span>
+                    <div className="min-w-0">
+                      <p className="text-xs text-slate-500">{movimiento.concepto || 'Aportación AFORE'}</p>
+                      <p className="text-xl font-bold text-emerald-700">{money(movimiento.ahorro_aportado)}</p>
+                      {movimiento.notas && <p className="text-sm text-slate-500 mt-1 break-words">{movimiento.notas}</p>}
+                    </div>
+                  </div>
+                  <div className="sm:shrink-0 text-left sm:text-right">
+                    <p className="text-xs text-slate-500">Fecha de aportación</p>
+                    <p className="text-sm font-semibold text-slate-800">{dateText(movimiento.fecha_hora || movimiento.fecha)}</p>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 
