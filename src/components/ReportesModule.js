@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
+import ExcelJS from 'exceljs/dist/exceljs.min.js';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY =
@@ -83,6 +84,11 @@ export default function ReportesModule() {
   const [suggestions, setSuggestions] = useState([]);
   const [selectedSocio, setSelectedSocio] = useState(null);
   const [rows, setRows] = useState([]);
+  const [prestamosControl, setPrestamosControl] = useState([]);
+  const [prestamoExcelSel, setPrestamoExcelSel] = useState(null);
+  const [pagosControl, setPagosControl] = useState([]);
+  const [exportandoExcel, setExportandoExcel] = useState(false);
+  const [errorExcel, setErrorExcel] = useState('');
   const [loadingRows, setLoadingRows] = useState(false);
   const [errorRows, setErrorRows] = useState('');
 
@@ -103,6 +109,10 @@ export default function ReportesModule() {
     setSearchTerm(term);
     setSelectedSocio(null);
     setRows([]);
+    setPrestamosControl([]);
+    setPrestamoExcelSel(null);
+    setPagosControl([]);
+    setErrorExcel('');
     setErrorRows('');
     if (!term || term.trim().length < 1) {
       setSuggestions([]);
@@ -150,6 +160,10 @@ export default function ReportesModule() {
     setLoadingRows(true);
     setErrorRows('');
     setRows([]);
+    setPrestamosControl([]);
+    setPrestamoExcelSel(null);
+    setPagosControl([]);
+    setErrorExcel('');
     try {
       const rPrest = await fetch(
         `${SUPABASE_URL}/rest/v1/prestamos?select=*&id_socio=eq.${idSocio}`,
@@ -166,6 +180,7 @@ export default function ReportesModule() {
 
       if (!prestamos || prestamos.length === 0) {
         setRows([]);
+        setPrestamosControl([]);
         setErrorRows('Este socio no tiene préstamos registrados.');
         setLoadingRows(false);
         return;
@@ -181,7 +196,7 @@ export default function ReportesModule() {
 
       const idsIn = `(${prestIds.join(',')})`;
       const rPagos = await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?select=id_prestamo,numero_pago,fecha_programada,fecha_pago,monto_pagado,capital_pagado,estatus&order=id_prestamo.asc&order=numero_pago.asc&id_prestamo=in.${idsIn}`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?select=id_prestamo,numero_pago,fecha_programada,fecha_pago,monto_pago,monto_pagado,capital_pagado,interes_pagado,estatus&order=id_prestamo.asc&order=numero_pago.asc&id_prestamo=in.${idsIn}`,
         {
           headers: {
             'Content-Type': 'application/json',
@@ -192,6 +207,10 @@ export default function ReportesModule() {
       );
       if (!rPagos.ok) throw new Error('No se pudieron cargar los pagos de los préstamos');
       const pagos = await rPagos.json();
+
+      setPrestamosControl(prestamos);
+      setPrestamoExcelSel(prestamos[0] || null);
+      setPagosControl(pagos || []);
 
       const pagosByPrestamo = new Map();
       pagos.forEach((p) => {
@@ -247,6 +266,130 @@ export default function ReportesModule() {
       setErrorRows('Ocurrió un error al generar el control de préstamos.');
     } finally {
       setLoadingRows(false);
+    }
+  };
+
+  const generarExcelControlPrestamo = async () => {
+    if (!selectedSocio || !prestamoExcelSel) {
+      setErrorExcel('Selecciona al socio y el préstamo que deseas exportar.');
+      return;
+    }
+
+    setExportandoExcel(true);
+    setErrorExcel('');
+    try {
+      const response = await fetch(`${process.env.PUBLIC_URL || ''}/plantilla_control_prestamos.xlsx`);
+      if (!response.ok) throw new Error('No se encontró la plantilla de control de préstamos.');
+
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(await response.arrayBuffer());
+      const sheet = workbook.worksheets[0];
+      if (!sheet) throw new Error('La plantilla no contiene una hoja de cálculo.');
+
+      const prestamo = prestamoExcelSel;
+      const pagosPrestamo = pagosControl
+        .filter((p) => String(p.id_prestamo) === String(prestamo.id_prestamo))
+        .sort((a, b) => Number(a.numero_pago || 0) - Number(b.numero_pago || 0));
+      const nombreCompleto = `${selectedSocio.nombre || ''} ${selectedSocio.apellido_paterno || ''} ${selectedSocio.apellido_materno || ''}`.trim();
+      const montoSolicitado = Number(prestamo.monto_solicitado ?? prestamo.monto_prestamo ?? 0);
+      const fechaPrestamo = prestamo.fecha_solicitud || prestamo.fecha_desembolso || prestamo.created_at || null;
+
+      const fechaExcel = (value) => {
+        if (!value) return null;
+        if (value instanceof Date && !Number.isNaN(value.getTime())) {
+          return new Date(Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()));
+        }
+        const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (match) return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime())
+          ? null
+          : new Date(Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()));
+      };
+      const fechaLargaExcel = (value) => {
+        const date = fechaExcel(value);
+        if (!date) return '';
+        const dia = String(date.getUTCDate()).padStart(2, '0');
+        const mes = monthNames[date.getUTCMonth()]?.toLowerCase() || '';
+        return `${dia}/${mes}/${date.getUTCFullYear()}`;
+      };
+      const pagoLiquidado = (pago) =>
+        String(pago.estatus || '').toLowerCase() === 'pagado' || Number(pago.monto_pagado || 0) > 0;
+
+      // Mantiene la misma lógica de interés periódico usada al registrar pagos en el módulo.
+      const tasaPorPeriodo = Number(prestamo.interes || 0) / 100;
+      const interesEstimado = montoSolicitado * tasaPorPeriodo;
+      let saldo = montoSolicitado;
+
+      // La plantilla ya contiene 26 renglones; se agregan los necesarios conservando el estilo.
+      const filasDisponibles = 26;
+      const filasExtra = Math.max(0, pagosPrestamo.length - filasDisponibles);
+      if (filasExtra) {
+        sheet.spliceRows(33, 0, ...Array.from({ length: filasExtra }, () => []));
+        for (let i = 0; i < filasExtra; i += 1) {
+          const rowNumber = 33 + i;
+          for (let col = 1; col <= 8; col += 1) {
+            const source = sheet.getCell(32, col);
+            const target = sheet.getCell(rowNumber, col);
+            target.style = { ...source.style };
+          }
+          sheet.getRow(rowNumber).height = sheet.getRow(32).height;
+          sheet.mergeCells(`G${rowNumber}:H${rowNumber}`);
+        }
+      }
+
+      sheet.getCell('A3').value = `Fecha Préstamo ${fechaLargaExcel(fechaPrestamo)}`;
+      sheet.getCell('G3').value = `Monto Solicitado: ${fmtMoney(montoSolicitado)}`;
+      sheet.getCell('A4').value = `NOMBRE: ${nombreCompleto}      No. Socio ${selectedSocio.id_socio}`;
+      sheet.getCell('G5').value = fechaExcel(pagosPrestamo[pagosPrestamo.length - 1]?.fecha_programada);
+
+      pagosPrestamo.forEach((pago, index) => {
+        const rowNumber = 7 + index;
+        const pagado = pagoLiquidado(pago);
+        const montoProgramado = Number(pago.monto_pago || 0);
+        const capitalEsperado = Math.max(0, montoProgramado - interesEstimado);
+        const abonoCapital = Math.min(
+          saldo,
+          Math.max(0, pagado && pago.capital_pagado != null
+            ? Number(pago.capital_pagado)
+            : capitalEsperado)
+        );
+        const montoEnHoja = pagado && pago.monto_pagado != null
+          ? Number(pago.monto_pagado)
+          : montoProgramado;
+
+        saldo = Math.max(0, saldo - abonoCapital);
+        sheet.getCell(`A${rowNumber}`).value = pago.numero_pago ?? index + 1;
+        sheet.getCell(`B${rowNumber}`).value = fechaExcel(pago.fecha_programada);
+        sheet.getCell(`C${rowNumber}`).value = abonoCapital;
+        sheet.getCell(`D${rowNumber}`).value = montoEnHoja;
+        sheet.getCell(`E${rowNumber}`).value = pagado ? fechaExcel(pago.fecha_pago) : null;
+        sheet.getCell(`F${rowNumber}`).value = saldo;
+        sheet.getCell(`G${rowNumber}`).value = null;
+      });
+
+      const lastRow = Math.max(32, 6 + pagosPrestamo.length);
+      sheet.pageSetup = { ...sheet.pageSetup, fitToWidth: 1, fitToHeight: 0, orientation: 'landscape' };
+      sheet.pageSetup.fitToPage = true;
+      sheet.pageSetup.printArea = `A1:H${lastRow}`;
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Control_Prestamo_Socio_${selectedSocio.id_socio}_${prestamo.id_prestamo}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Error al exportar control de préstamo:', error);
+      setErrorExcel(error.message || 'No se pudo generar el Excel del préstamo.');
+    } finally {
+      setExportandoExcel(false);
     }
   };
 
@@ -547,9 +690,13 @@ export default function ReportesModule() {
                     onClick={() => {
                       setSelectedSocio(null);
                       setRows([]);
+                      setPrestamosControl([]);
+                      setPrestamoExcelSel(null);
+                      setPagosControl([]);
                       setSearchTerm('');
                       setSuggestions([]);
                       setErrorRows('');
+                      setErrorExcel('');
                     }}
                   >
                     Limpiar selección
@@ -559,6 +706,45 @@ export default function ReportesModule() {
                 <p className="text-slate-500">Aún no has seleccionado un socio.</p>
               )}
             </div>
+
+            {selectedSocio && prestamosControl.length > 0 && (
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <div>
+                  <h5 className="text-sm font-medium text-slate-700">Exportar control para entregar al socio</h5>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Elige un préstamo. El archivo conserva el formato de control Legacy e incluye el calendario de pagos.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <select
+                    value={prestamoExcelSel?.id_prestamo || ''}
+                    onChange={(e) => {
+                      const selected = prestamosControl.find(
+                        (p) => String(p.id_prestamo) === e.target.value
+                      );
+                      setPrestamoExcelSel(selected || null);
+                      setErrorExcel('');
+                    }}
+                    className="flex-1 px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-green-500"
+                  >
+                    <option value="">Selecciona un préstamo</option>
+                    {prestamosControl.map((p) => (
+                      <option key={p.id_prestamo} value={p.id_prestamo}>
+                        Préstamo #{p.id_prestamo} · {fmtMoney(p.monto_solicitado ?? p.monto_prestamo)} · {p.estatus || 'sin estatus'}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={generarExcelControlPrestamo}
+                    disabled={!prestamoExcelSel || exportandoExcel}
+                    className={`px-5 py-3 rounded-xl font-semibold text-white ${prestamoExcelSel && !exportandoExcel ? 'bg-green-600 hover:bg-green-700' : 'bg-slate-400 cursor-not-allowed'}`}
+                  >
+                    {exportandoExcel ? 'Generando Excel…' : 'Exportar Excel Legacy'}
+                  </button>
+                </div>
+                {errorExcel && <p className="text-sm text-red-600">{errorExcel}</p>}
+              </div>
+            )}
 
             {/* Resultados */}
             <div className="pt-4">
