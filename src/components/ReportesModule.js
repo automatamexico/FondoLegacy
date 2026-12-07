@@ -368,8 +368,14 @@ export default function ReportesModule() {
         sheet.getCell(`G${rowNumber}`).value = null;
         for (let col = 1; col <= 6; col += 1) {
           const cell = sheet.getCell(rowNumber, col);
-          cell.font = { ...cell.font, bold: true };
+          cell.font = { ...cell.font, name: 'Calibri', size: 14, bold: true };
         }
+        sheet.getCell(`A${rowNumber}`).numFmt = '0';
+        sheet.getCell(`B${rowNumber}`).numFmt = 'd-mmm-yy';
+        sheet.getCell(`C${rowNumber}`).numFmt = sheet.getCell('C8').numFmt;
+        sheet.getCell(`D${rowNumber}`).numFmt = sheet.getCell('D8').numFmt;
+        sheet.getCell(`E${rowNumber}`).numFmt = 'd-mmm-yy';
+        sheet.getCell(`F${rowNumber}`).numFmt = '#,##0';
       });
 
       const lastRow = Math.max(32, 6 + pagosPrestamo.length);
