@@ -15,7 +15,6 @@ const ModalRegistrarAfiliado = ({
     apellido_paterno: "",
     apellido_materno: "",
     email: "",
-    contraseña: "",
     telefono: "",
     direccion: "",
     cp: "",
@@ -72,7 +71,6 @@ const [showConfirmSave, setShowConfirmSave] = useState(false);
       apellido_paterno: afiliado.apellido_paterno || "",
       apellido_materno: afiliado.apellido_materno || "",
       email: afiliado.email || "",
-      contraseña: afiliado.contraseña || "",
       telefono: afiliado.telefono || "",
       direccion: afiliado.direccion || "",
       cp: afiliado.cp || "",
@@ -134,7 +132,6 @@ const [showConfirmSave, setShowConfirmSave] = useState(false);
       !form.apellido_paterno ||
       !form.apellido_materno ||
       !form.email ||
-      !form.contraseña ||
       !form.telefono ||
       !form.direccion ||
       !form.cp ||
@@ -178,6 +175,7 @@ const guardarCambios = async () => {
 
       const payload = {
         ...form,
+        contraseña: "AUTH_MANAGED",
         foto_url,
         nombre_referido: form.es_referido
           ? form.nombre_referido
@@ -361,7 +359,7 @@ if (tieneDatosBancarios) {
           <input className={inputStyle} name="apellido_paterno" placeholder="Apellido paterno *" value={form.apellido_paterno} onChange={handleChange} />
           <input className={inputStyle} name="apellido_materno" placeholder="Apellido materno *" value={form.apellido_materno} onChange={handleChange} />
           <input className={inputStyle} name="email" placeholder="Correo electrónico *" value={form.email} onChange={handleChange} />
-          <input className={inputStyle} type="password" name="contraseña" placeholder="Contraseña *" value={form.contraseña} onChange={handleChange} />
+          <p className="text-sm text-slate-600">El acceso al portal se administra desde Control Usuarios. No se almacena una contraseña en la ficha AFORE.</p>
           <input className={inputStyle} name="telefono" placeholder="Teléfono *" value={form.telefono} onChange={handleChange} />
           <input className={inputStyle} name="direccion" placeholder="Dirección *" value={form.direccion} onChange={handleChange} />
           <input className={inputStyle} name="cp" placeholder="Código Postal *" value={form.cp} onChange={handleChange} />
@@ -661,3 +659,4 @@ if (tieneDatosBancarios) {
 };
 
 export default ModalRegistrarAfiliado;
+
