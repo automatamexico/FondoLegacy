@@ -111,6 +111,33 @@ const PARENTESCOS_FAMILIARES = [
 ];
 
 
+const PARENTESCOS_TODA_LA_VIDA = new Set(['PAPÁ', 'MAMÁ', 'HERMANO (A)']);
+
+// Age in completed calendar years and months. Parse YYYY-MM-DD as a
+// civil date, not a UTC instant, to avoid losing a day in Mexico.
+const calcularTiempoTodaLaVida = (fechaNacimiento, hoy = new Date()) => {
+  if (!isYMD(fechaNacimiento) || !(hoy instanceof Date) || Number.isNaN(hoy.getTime())) return null;
+  const [anio, mes, dia] = fechaNacimiento.split('-').map(Number);
+  if (anio < 1 || mes < 1 || mes > 12 || dia < 1) return null;
+  // setFullYear also handles years 1-99 without the Date constructor's 1900 offset.
+  const nacimiento = new Date(0);
+  nacimiento.setHours(0, 0, 0, 0);
+  nacimiento.setFullYear(anio, mes - 1, dia);
+  if (nacimiento.getFullYear() !== anio || nacimiento.getMonth() !== mes - 1 || nacimiento.getDate() !== dia) return null;
+  const hoyLocal = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+  if (nacimiento > hoyLocal) return null;
+  let meses = (hoy.getFullYear() - anio) * 12 + hoy.getMonth() - (mes - 1);
+  // For a birth on the last day of a long month, the last day of a
+  // shorter month counts as the corresponding monthly anniversary.
+  const ultimoDiaDelMes = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0).getDate();
+  if (hoy.getDate() < Math.min(dia, ultimoDiaDelMes)) meses--;
+  if (meses < 0) return null;
+  return { anios: Math.floor(meses / 12), meses: meses % 12 };
+};
+
+const numeroOpcional = (valor) =>
+  valor === '' || valor === null || valor === undefined ? null : Number(valor);
+
 const PARENTESCOS_PERSONALES = [
   'VECINO (A)',
   'AMIGO (A)',
@@ -161,7 +188,20 @@ const FormularioReferencia = ({
   datos,
   setDatos,
   opcionesParentesco,
+  fechaNacimientoSocio = null,
+  esReferenciaFamiliar = false,
 }) => {
+  const mostrarTodaLaVida = esReferenciaFamiliar && PARENTESCOS_TODA_LA_VIDA.has(datos.parentesco);
+  const tiempoTodaLaVida = mostrarTodaLaVida ? calcularTiempoTodaLaVida(fechaNacimientoSocio) : null;
+  const aplicarTodaLaVida = () => {
+    if (!tiempoTodaLaVida) return;
+    setDatos(prev => ({
+      ...prev,
+      tiempo_conocer_anios: String(tiempoTodaLaVida.anios),
+      tiempo_conocer_meses: String(tiempoTodaLaVida.meses),
+    }));
+  };
+  const maxAnosReferencia = Math.max(120, tiempoTodaLaVida?.anios ?? 0, Number(datos.tiempo_conocer_anios) || 0);
 
   const actualizar = (campo, valor) => {
     setDatos((prev) => ({
@@ -261,9 +301,24 @@ const FormularioReferencia = ({
 
 
       <div className="col-span-full">
-        <label className="block text-sm font-semibold text-slate-700 mb-2">
-          Tiempo de conocerlo
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <label className="block text-sm font-semibold text-slate-700">
+            Tiempo de conocerlo
+          </label>
+          {mostrarTodaLaVida && (
+            <button type="button" onClick={aplicarTodaLaVida} disabled={!tiempoTodaLaVida}
+              className="px-3 py-2 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed">
+              Toda la vida
+            </button>
+          )}
+        </div>
+        {mostrarTodaLaVida && (
+          <p className="text-xs text-slate-500 mb-2">
+            {tiempoTodaLaVida
+              ? `Toda la vida equivale a la edad actual del socio: ${tiempoTodaLaVida.anios} años y ${tiempoTodaLaVida.meses} meses. Puedes ajustar ambos campos si corresponde.`
+              : 'Captura una fecha de nacimiento válida del socio para usar Toda la vida. También puedes indicar los años y meses manualmente.'}
+          </p>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 
@@ -282,8 +337,8 @@ const FormularioReferencia = ({
             </option>
 
             {Array.from(
-              { length: 50 },
-              (_, i) => i + 1
+              { length: maxAnosReferencia + 1 },
+              (_, i) => i
             ).map((numero) => (
               <option
                 key={numero}
@@ -309,8 +364,8 @@ const FormularioReferencia = ({
             </option>
 
             {Array.from(
-              { length: 11 },
-              (_, i) => i + 1
+              { length: 12 },
+              (_, i) => i
             ).map((numero) => (
               <option
                 key={numero}
@@ -2242,14 +2297,10 @@ if (referencia.nombre.trim() !== '' && referenciaCambio(referencia,referenciasOr
       referencia.parentesco,
 
     tiempo_conocer_anios:
-      referencia.tiempo_conocer_anios
-        ? Number(referencia.tiempo_conocer_anios)
-        : null,
+      numeroOpcional(referencia.tiempo_conocer_anios),
 
     tiempo_conocer_meses:
-      referencia.tiempo_conocer_meses
-        ? Number(referencia.tiempo_conocer_meses)
-        : null,
+      numeroOpcional(referencia.tiempo_conocer_meses),
 
     domicilio_calle:
       textoMayusculas(referencia.domicilio_calle),
@@ -2392,18 +2443,10 @@ if (referenciaFamiliar.nombre.trim() !== '' && referenciaCambio(referenciaFamili
       referenciaFamiliar.parentesco,
 
     tiempo_conocer_anios:
-      referenciaFamiliar.tiempo_conocer_anios
-        ? Number(
-            referenciaFamiliar.tiempo_conocer_anios
-          )
-        : null,
+      numeroOpcional(referenciaFamiliar.tiempo_conocer_anios),
 
     tiempo_conocer_meses:
-      referenciaFamiliar.tiempo_conocer_meses
-        ? Number(
-            referenciaFamiliar.tiempo_conocer_meses
-          )
-        : null,
+      numeroOpcional(referenciaFamiliar.tiempo_conocer_meses),
 
     domicilio_calle:
       textoMayusculas(
@@ -3478,14 +3521,14 @@ domicilio_pais: '',
     </option>
 
     {Array.from(
-      { length: 10 },
-      (_, i) => i + 1
+      { length: 11 },
+      (_, i) => i
     ).map((numero) => (
       <option
         key={numero}
         value={numero}
       >
-        {numero}
+        {numero === 0 ? "0 (Sin dependientes)" : numero}
       </option>
     ))}
   </select>
@@ -4141,6 +4184,8 @@ domicilio_pais: '',
   datos={referenciaFamiliar}
   setDatos={setReferenciaFamiliar}
   opcionesParentesco={PARENTESCOS_FAMILIARES}
+  esReferenciaFamiliar={true}
+  fechaNacimientoSocio={newSocio.fecha_nacimiento}
 />
 
 
@@ -5340,8 +5385,8 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
 
         <div>
           <strong>Tiempo de conocerlo:</strong>{' '}
-          {r.tiempo_conocer_anios || '-'} años,{' '}
-          {r.tiempo_conocer_meses || '-'} meses
+          {r.tiempo_conocer_anios ?? '-'} años,{' '}
+          {r.tiempo_conocer_meses ?? '-'} meses
         </div>
 
         <div className="col-span-full mt-2">
@@ -5436,8 +5481,8 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
 
         <div>
           <strong>Tiempo de conocerlo:</strong>{' '}
-          {r.tiempo_conocer_anios || '-'} años,{' '}
-          {r.tiempo_conocer_meses || '-'} meses
+          {r.tiempo_conocer_anios ?? '-'} años,{' '}
+          {r.tiempo_conocer_meses ?? '-'} meses
         </div>
 
         <div className="col-span-full mt-2">
