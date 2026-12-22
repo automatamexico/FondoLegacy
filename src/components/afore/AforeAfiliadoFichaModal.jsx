@@ -1,3 +1,4 @@
+import { ProtectedImage, ProtectedFrame, openProtectedAsset } from '../ProtectedAsset';
 import React, { useEffect, useState } from "react";
 import { supabase } from "../../supabaseClient";
 
@@ -129,7 +130,7 @@ setReferenciaBancaria(null);
         </div>
 
         <div className="flex items-center space-x-4 mb-4">
-          <img
+          <ProtectedImage
             src={afiliado.foto_url || avatarFallback(afiliado)}
             alt="foto"
             className="w-20 h-20 rounded-xl object-cover border"
@@ -283,7 +284,7 @@ setReferenciaBancaria(null);
           url: foto,
         });
       } else {
-        window.open(foto, "_blank");
+        void openProtectedAsset(foto);
       }
     }}
     className="text-blue-600 hover:underline text-left"
@@ -301,7 +302,7 @@ setReferenciaBancaria(null);
         url: doc,
       });
     } else {
-      window.open(doc, "_blank");
+      void openProtectedAsset(doc);
     }
   }}
   className="text-blue-600 hover:underline"
@@ -389,7 +390,7 @@ setReferenciaBancaria(null);
 
       {previewFile.type === "image" && (
         <div className="w-full h-full flex items-center justify-center bg-slate-100 p-4">
-          <img
+          <ProtectedImage
             src={previewFile.url}
             alt=""
             className="max-w-full max-h-full object-contain"
@@ -398,7 +399,7 @@ setReferenciaBancaria(null);
       )}
 
       {previewFile.type === "pdf" && (
-        <iframe
+        <ProtectedFrame
           src={previewFile.url}
           title="Documento"
           className="w-full h-full"
@@ -414,3 +415,4 @@ setReferenciaBancaria(null);
 };
 
 export default AforeAfiliadoFichaModal;
+

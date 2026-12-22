@@ -1,3 +1,4 @@
+import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/ReportesModule.js
 import React, { useEffect, useMemo, useState } from 'react';
 import jsPDF from 'jspdf';

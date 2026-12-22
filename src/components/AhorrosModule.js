@@ -1,3 +1,4 @@
+import { authenticatedFetch as fetch } from '../supabaseClient';
 import React, { useState, useEffect, useCallback } from 'react';
 import { convertirFechaHoraLocal, obtenerFechaLocal, obtenerFechaHoraLocalISO } from '../utils/dateFormatter';
 

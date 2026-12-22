@@ -1,3 +1,5 @@
+import { ProtectedImage, ProtectedFrame } from './ProtectedAsset';
+import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/PrestamosModule.js
 import React, { useState, useEffect } from 'react';
 import { convertirFechaHoraLocal } from '../utils/dateFormatter';
@@ -5204,7 +5206,7 @@ if (garantiasParaGuardar.length > 0) {
         {previewDocumentoPrestamo.type === 'image' && (
           <div className="w-full h-full flex items-center justify-center bg-slate-100 p-3">
 
-            <img
+            <ProtectedImage
               src={previewDocumentoPrestamo.url}
               alt="Documento"
               className="
@@ -5219,7 +5221,7 @@ if (garantiasParaGuardar.length > 0) {
 
 
         {previewDocumentoPrestamo.type === 'pdf' && (
-          <iframe
+          <ProtectedFrame
             src={previewDocumentoPrestamo.url}
             title="Documento del préstamo"
             className="w-full h-full border-0"

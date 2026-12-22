@@ -1,3 +1,4 @@
+import { authenticatedFetch as fetch } from '../supabaseClient';
 import React, { useState } from 'react';
 
 const SUPABASE_URL =

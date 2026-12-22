@@ -1,3 +1,4 @@
+import { authenticatedFetch as fetch, legacyAdminUser } from '../supabaseClient';
 import React, { useState, useEffect, useRef } from 'react';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
@@ -366,7 +367,7 @@ const fetchPinStatus = async () => {
       nombre: user.nombre || '',
       usuario: user.usuario || '',
       email: user.email || '',
-      contrasena: user.contrasena || '',
+      contrasena: '',
       rol: user.rol || 'usuario',
       id_socio: user.id_socio || '',
       activo: user.activo !== false,
@@ -411,10 +412,11 @@ setTimeout(() => {
   };
 
   const savePermissions = async (idUsuario) => {
-    await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo?id_usuario=eq.${idUsuario}`, {
+    const removed = await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo?id_usuario=eq.${idUsuario}`, {
       method: 'DELETE',
       headers,
     });
+    if (!removed.ok) throw new Error('No se pudieron actualizar los permisos.');
 
     const rows = Object.entries(selectedPerms)
       .filter(([, p]) => p.puede_ver || p.puede_crear || p.puede_editar || p.puede_eliminar)
@@ -429,7 +431,7 @@ setTimeout(() => {
 
     if (rows.length === 0) return;
 
-    await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo`, {
+    const added = await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo`, {
       method: 'POST',
       headers: {
         ...headers,
@@ -437,6 +439,7 @@ setTimeout(() => {
       },
       body: JSON.stringify(rows),
     });
+    if (!added.ok) throw new Error('Perfil guardado, pero no se guardaron los permisos.');
   };
 
 // ======================================================
@@ -667,44 +670,10 @@ const guardarPinAdministrador = async () => {
         activo: form.activo,
       };
 
-      let idUsuario;
-
-      if (editingUser) {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema?id_usuario=eq.${editingUser.id_usuario}`, {
-          method: 'PATCH',
-          headers: {
-            ...headers,
-            Prefer: 'return=representation',
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.message || 'No se pudo actualizar usuario');
-        }
-
-        const data = await res.json();
-        idUsuario = data[0].id_usuario;
-      } else {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema`, {
-          method: 'POST',
-          headers: {
-            ...headers,
-            Prefer: 'return=representation',
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.message || 'No se pudo crear usuario');
-        }
-
-        const data = await res.json();
-        idUsuario = data[0].id_usuario;
-      }
-
+      const saved = await legacyAdminUser({
+        action:'save', id_usuario:editingUser?.id_usuario ?? null, user:payload
+      });
+      const idUsuario = saved.id_usuario;
       await savePermissions(idUsuario);
       await fetchUsers();
       resetForm();
@@ -716,20 +685,11 @@ const guardarPinAdministrador = async () => {
   };
 
   const deleteUser = async (user) => {
-    if (!window.confirm(`¿Eliminar usuario ${user.email}?`)) return;
-
+    if (!window.confirm(`¿Desactivar el acceso de ${user.email}? Se conservarán sus registros.`)) return;
     setSaving(true);
+    setError(null);
     try {
-      await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo?id_usuario=eq.${user.id_usuario}`, {
-        method: 'DELETE',
-        headers,
-      });
-
-      await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema?id_usuario=eq.${user.id_usuario}`, {
-        method: 'DELETE',
-        headers,
-      });
-
+      await legacyAdminUser({action:'disable',id_usuario:user.id_usuario});
       await fetchUsers();
     } catch (err) {
       setError(err.message);
@@ -966,12 +926,14 @@ if (!usuariosAutorizado) {
               />
 
               <input
-                type="text"
-                placeholder="Contraseña"
+                type="password"
+                autoComplete="new-password"
+                minLength={10}
+                placeholder={editingUser ? "Nueva contraseña (opcional)" : "Contraseña (mínimo 10 caracteres)"}
                 value={form.contrasena}
                 onChange={(e) => setForm({ ...form, contrasena: e.target.value })}
                 className="px-4 py-3 border border-slate-200 rounded-xl"
-                required
+                required={!editingUser}
               />
 
               <select
@@ -980,8 +942,6 @@ if (!usuariosAutorizado) {
                 className="px-4 py-3 border border-slate-200 rounded-xl"
               >
                 <option value="admin">Admin</option>
-                <option value="supervisor">Supervisor</option>
-                <option value="capturista">Capturista</option>
                 <option value="usuario">Usuario / Socio</option>
               </select>
 
@@ -1459,15 +1419,17 @@ if (!usuariosAutorizado) {
                       <div className="flex gap-2">
                         <button
                           onClick={() => openEditForm(user)}
+                          disabled={user.id_usuario === 999 || user.id_usuario === currentUserId}
                           className="px-3 py-2 text-blue-600 hover:bg-blue-50 rounded-lg"
                         >
                           Editar
                         </button>
                         <button
                           onClick={() => deleteUser(user)}
+                          disabled={user.id_usuario === 999 || user.id_usuario === currentUserId}
                           className="px-3 py-2 text-red-600 hover:bg-red-50 rounded-lg"
                         >
-                          Eliminar
+                          Desactivar
                         </button>
                       </div>
                     </td>

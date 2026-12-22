@@ -1,15 +1,15 @@
+import { localInitialsAvatar, ProtectedImage, ProtectedLink, ProtectedFrame } from './ProtectedAsset';
 import React, { useState, useEffect, useRef } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { supabase, authenticatedFetch as fetch, legacyAdminUser } from '../supabaseClient';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 /** Util para avatar de respaldo */
 const avatarFallback = (s) => {
   const name = `${s?.nombre || ''} ${s?.apellido_paterno || ''}`.trim() || 'Socio';
   const bg = '0ea15a'; // tu verde
-  return `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=${bg}&color=fff&size=128`;
+  return localInitialsAvatar(name, bg);
 };
 
 /** ======== FECHAS SIN DESFASE (no restar 1 día) ======== */
@@ -1430,123 +1430,9 @@ const uploadDocumentoIdentidad = async (socioId) => {
 
 // ================= CREAR USUARIO AUTOMÁTICO DEL SOCIO =================
 const crearUsuarioSocio = async (socioId) => {
-  const emailSocio = correoMinusculas(newSocio.email);
-
-  if (!socioId) {
-    throw new Error(
-      'No se puede crear el usuario porque no se obtuvo el ID del socio.'
-    );
-  }
-
-  if (!emailSocio) {
-    throw new Error(
-      'No se puede crear el usuario porque el socio no tiene correo electrónico.'
-    );
-  }
-
-  if (!newSocio.contrasena) {
-    throw new Error(
-      'No se puede crear el usuario porque el socio no tiene contraseña.'
-    );
-  }
-
-  // Verificar si ya existe usuario con ese ID de socio
-  const verificarRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/usuarios_sistema?id_socio=eq.${socioId}&select=id_usuario,id_socio,email`,
-    {
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      },
-    }
-  );
-
-  if (!verificarRes.ok) {
-    const errorText = await verificarRes.text();
-
-    throw new Error(
-      `No se pudo verificar si el socio ya tiene usuario: ${errorText}`
-    );
-  }
-
-  const usuariosExistentes = await verificarRes.json();
-
-  // Si ya existe, no duplicarlo
-  if (usuariosExistentes.length > 0) {
-    console.log(
-      'El socio ya tiene usuario registrado:',
-      usuariosExistentes[0]
-    );
-
-    return usuariosExistentes[0];
-  }
-
-  const nombreUsuario = [
-    newSocio.nombre,
-    newSocio.apellido_paterno,
-    newSocio.apellido_materno,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .trim();
-
-  const usuarioLogin =
-    emailSocio.split('@')[0];
-
-  const payloadUsuario = {
-    nombre: textoMayusculas(nombreUsuario),
-    usuario: usuarioLogin,
-    email: emailSocio,
-    contrasena: newSocio.contrasena,
-    rol: 'usuario',
-    id_socio: Number(socioId),
-    activo: true,
-  };
-
-  console.log(
-    'CREANDO USUARIO DEL SOCIO:',
-    payloadUsuario
-  );
-
-  const usuarioRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/usuarios_sistema`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        Prefer: 'return=representation',
-      },
-      body: JSON.stringify(payloadUsuario),
-    }
-  );
-
-  if (!usuarioRes.ok) {
-    const errorText = await usuarioRes.text();
-
-    console.error(
-      'ERROR CREANDO USUARIO DEL SOCIO:',
-      errorText
-    );
-
-    throw new Error(
-      `El socio fue registrado, pero no se pudo crear su usuario: ${errorText}`
-    );
-  }
-
-  const usuarioCreado = await usuarioRes.json();
-
-  if (!usuarioCreado?.[0]) {
-    throw new Error(
-      'El socio fue registrado, pero Supabase no devolvió el usuario creado.'
-    );
-  }
-
-  return usuarioCreado[0];
+  return await legacyAdminUser({action:'sync_member', id_socio:socioId, password:newSocio.contrasena});
 };
-  
+
   const resetForm = () => {
  setNewSocio({
   nombre: '',
@@ -1705,7 +1591,7 @@ if (documentoIdentidadInputRef.current) {
   'dependientes_economicos',
 
   'email',
-  'contrasena',
+  ...(!editingSocio ? ['contrasena'] : []),
   'telefono',
 
   'domicilio_calle',
@@ -1729,6 +1615,10 @@ if (documentoIdentidadInputRef.current) {
   (k) => !String(newSocio[k] ?? '').trim()
 );
 
+if ((newSocio.contrasena || '').length > 0 && newSocio.contrasena.length < 10) {
+  setError('La contraseña debe contener al menos 10 caracteres.');
+  return;
+}
 if (missing.length) {
   setError('Complete todos los campos obligatorios.');
   return;
@@ -1910,6 +1800,7 @@ const direccionReferenciaFamiliar = [
           },
           body: JSON.stringify({
   ...newSocio,
+  contrasena: "AUTH_MANAGED",
 
   nombre: textoMayusculas(newSocio.nombre),
   apellido_paterno: textoMayusculas(
@@ -2039,6 +1930,7 @@ socioId = socio.id_socio;
         },
       body: JSON.stringify({
   ...newSocio,
+  contrasena: "AUTH_MANAGED",
 
   nombre: textoMayusculas(newSocio.nombre),
   apellido_paterno: textoMayusculas(
@@ -2155,13 +2047,12 @@ if (!socio) {
 }
 
 socioId = socio.id_socio;
-
+// Si falla el alta en Auth, reintentar como edición, no duplicar el socio.
+setEditingSocio(socio);
 
 // ================= CREAR USUARIO DEL SOCIO =================
-await crearUsuarioSocio(socioId);
-
-
 }
+await crearUsuarioSocio(socioId);
 // ================= DOCUMENTO DE IDENTIDAD =================
 if (
   documentoIdentidadFile ||
@@ -2751,7 +2642,7 @@ if (entidadSeleccionada !== '') {
   ),
 };
 
-  console.log('GUARDANDO BANCO:', bancoPayload);
+
 
   const { data: bancoExistente, error: errorConsultaBanco } =
     await supabase
@@ -2861,8 +2752,7 @@ const handleEditClick = async (socio) => {
   email:
     socio.email || '',
 
-  contrasena:
-    socio.contrasena || '',
+  contrasena: '',
 
   telefono:
     socio.telefono || '',
@@ -3496,9 +3386,11 @@ domicilio_pais: '',
               name="contrasena"
               value={newSocio.contrasena}
               onChange={handleInputChange}
-             placeholder="Genere una contraseña para el acceso a su app *"
+             placeholder={editingSocio ? "Nueva contraseña (opcional)" : "Contraseña de acceso (mínimo 10 caracteres)"}
+              autoComplete="new-password"
+              minLength={10}
               className="px-4 py-2 border border-slate-200 rounded-lg"
-              required
+              required={!editingSocio}
             />
            <input
   type="tel"
@@ -3540,7 +3432,7 @@ domicilio_pais: '',
     "
   >
     <div className="shrink-0">
-      <img
+      <ProtectedImage
         src={photoPreview || avatarFallback(newSocio)}
         alt="Vista previa del socio"
         className="
@@ -4479,7 +4371,7 @@ domicilio_pais: '',
           className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4 cursor-pointer"
         >
           <div className="flex items-center gap-3">
-            <img
+            <ProtectedImage
               src={socio.foto_url || avatarFallback(socio)}
               alt="avatar"
               className="w-14 h-14 rounded-full object-cover border shrink-0"
@@ -4626,7 +4518,7 @@ domicilio_pais: '',
             >
              <td className="py-3 px-4">
   <div className="flex items-center gap-2">
-    <img
+    <ProtectedImage
       src={socio.foto_url || avatarFallback(socio)}
       alt="avatar"
       className="w-10 h-10 rounded-full object-cover border"
@@ -4977,7 +4869,7 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
             </button>
 
             <div className="flex items-center gap-4 mb-4">
-              <img
+              <ProtectedImage
                 src={socioFicha.foto_url || avatarFallback(socioFicha)}
                 alt="avatar"
                 className="w-20 h-20 rounded-full object-cover border"
@@ -5467,14 +5359,14 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
       Ver Foto
     </button>
   ) : (
-    <a
+    <ProtectedLink
       href={b.foto_url}
       target="_blank"
       rel="noreferrer"
       className="inline-block mt-2 mr-2 px-3 py-1 bg-blue-600 text-white rounded-lg text-xs"
     >
       Ver Foto
-    </a>
+    </ProtectedLink>
   )
 )}
 
@@ -5488,14 +5380,14 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
       Ver Documento
     </button>
   ) : (
-    <a
+    <ProtectedLink
       href={b.documentos_url}
       target="_blank"
       rel="noreferrer"
       className="inline-block mt-2 px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs"
     >
       Ver Documento
-    </a>
+    </ProtectedLink>
   )
 )}
       </div>
@@ -5667,7 +5559,7 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
 
             {previewFile.type === "image" && (
               <div className="w-full h-full flex items-center justify-center bg-slate-100 p-4">
-                <img
+                <ProtectedImage
                   src={previewFile.url}
                   alt=""
                   className="max-w-full max-h-full object-contain"
@@ -5676,7 +5568,7 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
             )}
 
             {previewFile.type === "pdf" && (
-              <iframe
+              <ProtectedFrame
                 src={previewFile.url}
                 title="Documento"
                 className="w-full h-full"

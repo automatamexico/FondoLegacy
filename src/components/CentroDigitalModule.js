@@ -1,3 +1,5 @@
+import { ProtectedImage, ProtectedLink, ProtectedFrame } from './ProtectedAsset';
+import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/CentroDigitalModule.js
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import CameraCaptureModal from './CameraCaptureModal';
@@ -623,7 +625,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
   <div className="min-w-0 border border-slate-200 rounded-xl p-4">
                   <div className="flex items-center mb-3">
                     <div className="w-10 h-10 bg-slate-100 rounded-lg overflow-hidden mr-3">
-                      <img src={fotoUrlSocio} alt="Foto del socio" className="w-full h-full object-cover" />
+                      <ProtectedImage src={fotoUrlSocio} alt="Foto del socio" className="w-full h-full object-cover" />
                     </div>
                  <div className="min-w-0">
   <h4 className="font-medium text-slate-900 break-words">
@@ -732,7 +734,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
         Abrir
       </button>
 
-      <a
+      <ProtectedLink
         href={doc.url_documento}
         download
         className="
@@ -747,7 +749,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
         "
       >
         Descargar
-      </a>
+      </ProtectedLink>
     </div>
   </div>
 ))}
@@ -985,7 +987,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
                       <div className="flex items-center gap-2 ml-3 flex-shrink-0">
                         {/* Solo mostrar "Abrir" si es previsualizable en navegador */}
                         {previewable && (
-                          <a
+                          <ProtectedLink
                             href={url}
                             target="_blank"
                             rel="noreferrer"
@@ -993,16 +995,16 @@ const manejarFotoCapturada = async (archivoFoto) => {
                             onClick={(e) => e.stopPropagation()}
                           >
                             Abrir
-                          </a>
+                          </ProtectedLink>
                         )}
-                        <a
+                        <ProtectedLink
                           href={url}
                           download
                           className="px-3 py-1.5 text-sm rounded-lg bg-slate-100 hover:bg-slate-200"
                           onClick={(e) => e.stopPropagation()}
                         >
                           Descargar
-                        </a>
+                        </ProtectedLink>
                         <button
                           className="px-3 py-1.5 text-sm rounded-lg bg-red-600 text-white hover:bg-red-700"
                           onClick={(e) => { e.stopPropagation(); setSelectedFile(f); setShowConfirmDelete(true); }}
@@ -1058,14 +1060,14 @@ const manejarFotoCapturada = async (archivoFoto) => {
       <div className="flex-1 min-h-0 bg-slate-900 overflow-auto">
         {previewTipo === 'imagen' ? (
           <div className="w-full h-full flex items-center justify-center p-3">
-            <img
+            <ProtectedImage
               src={previewUrl}
               alt={previewNombre}
               className="max-w-full max-h-full object-contain"
             />
           </div>
         ) : (
-          <iframe
+          <ProtectedFrame
             src={previewUrl}
             title={previewNombre}
             className="w-full h-full bg-white border-0"
@@ -1075,13 +1077,13 @@ const manejarFotoCapturada = async (archivoFoto) => {
 
       {/* Pie */}
       <div className="flex flex-col sm:flex-row justify-end gap-2 p-3 border-t border-slate-200">
-        <a
+        <ProtectedLink
           href={previewUrl}
           download
           className="w-full sm:w-auto text-center px-4 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
         >
           Descargar
-        </a>
+        </ProtectedLink>
 
         <button
           type="button"
