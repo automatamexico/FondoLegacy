@@ -117,6 +117,45 @@ const PARENTESCOS_PERSONALES = [
   'PATRÓN (A)',
 ];
 
+const CAMPOS_DOMICILIO_REF = [
+  'domicilio_calle','domicilio_numero','domicilio_edificio','domicilio_colonia',
+  'domicilio_estado','domicilio_pais','domicilio_municipio','domicilio_cp',
+  'domicilio_entre_calles','domicilio_referencias'
+];
+const CAMPOS_REFERENCIA = [
+  'nombre','apellido_paterno','apellido_materno','telefono','parentesco',
+  'tiempo_conocer_anios','tiempo_conocer_meses',...CAMPOS_DOMICILIO_REF,'direccion'
+];
+const normalizarReferencia = (row) => Object.fromEntries(
+  CAMPOS_REFERENCIA.map(campo => [campo, String(row?.[campo] ?? '')])
+);
+const referenciaCambio = (datos, original) =>
+  !original || CAMPOS_REFERENCIA.some(campo => String(datos?.[campo] ?? '') !== String(original?.[campo] ?? ''));
+const tieneDesgloseRef = (r) =>
+  ['domicilio_calle','domicilio_numero','domicilio_colonia','domicilio_estado','domicilio_municipio','domicilio_cp']
+    .every(campo => Boolean(String(r?.[campo] ?? '').trim()));
+const tieneDomicilioRef = (r) => Boolean(String(r?.direccion ?? '').trim()) || tieneDesgloseRef(r);
+const direccionDeReferencia = (datos, original, armada) => {
+  const texto = String(datos?.direccion ?? '').trim();
+  const cambioDireccion = texto !== String(original?.direccion ?? '').trim();
+  const cambioDesglose = CAMPOS_DOMICILIO_REF.some(campo =>
+    String(datos?.[campo] ?? '') !== String(original?.[campo] ?? ''));
+  // A legacy address is not erased just because detailed fields are absent.
+  if (cambioDireccion && texto) return textoMayusculas(texto);
+  if (texto && (!cambioDesglose || !tieneDesgloseRef(datos))) return texto;
+  return textoMayusculas(armada || texto || original?.direccion || '');
+};
+const cambiosReferencia = (payload, datos, original) => {
+  if (!original) return payload;
+  const cambios = Object.fromEntries(Object.entries(payload).filter(([campo]) =>
+    String(datos?.[campo] ?? '') !== String(original?.[campo] ?? '')));
+  if (CAMPOS_DOMICILIO_REF.some(campo =>
+    String(datos?.[campo] ?? '') !== String(original?.[campo] ?? ''))) {
+    cambios.direccion = payload.direccion;
+  }
+  return cambios;
+};
+
 const FormularioReferencia = ({
   titulo,
   datos,
@@ -290,6 +329,13 @@ const FormularioReferencia = ({
         <h5 className="font-semibold text-slate-800">
           Dirección completa
         </h5>
+        {datos.direccion && !String(datos.domicilio_calle || '').trim() && (
+          <label className="mt-2 block text-sm text-slate-700">
+            Dirección previamente registrada
+            <textarea value={datos.direccion} onChange={e => actualizar('direccion',e.target.value)}
+              className="mt-1 w-full px-4 py-2 border border-slate-200 rounded-lg" rows={2} />
+          </label>
+        )}
       </div>
 
 
@@ -511,6 +557,8 @@ domicilio_pais: '',
   fecha_nacimiento: '',
 });
   const [ahorroRetiro, setAhorroRetiro] = useState(false);
+  const [aforeVinculado, setAforeVinculado] = useState(false);
+  const [consultandoAfore, setConsultandoAfore] = useState(false);
   const [montoAfiliacion, setMontoAfiliacion] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -543,6 +591,12 @@ const [referencia, setReferencia] = useState({
 });
 
 const [referenciaId, setReferenciaId] = useState(null);
+const referenciasOriginales = useRef({personal:null,familiar:null});
+const cargandoEdicion = useRef(false);
+const [modalAfore,setModalAfore] = useState(null);
+const [estadoModalAfore,setEstadoModalAfore] = useState(null);
+const [errorModalAfore,setErrorModalAfore] = useState('');
+const [ocupadoModalAfore,setOcupadoModalAfore] = useState(false);
 
 
 // ================= REFERENCIA FAMILIAR =================
@@ -791,7 +845,7 @@ useEffect(() => {
     // ================= CARGAR INFORMACIÓN RELACIONADA =================
     const [refsRes, beneficiariosRes, bancosRes] = await Promise.all([
       fetch(
-        `${SUPABASE_URL}/rest/v1/refs_fondo?select=id_socio,nombre,telefono,direccion`,
+        `${SUPABASE_URL}/rest/v1/refs_fondo?select=id_socio,nombre,telefono,direccion,domicilio_calle,domicilio_numero,domicilio_colonia,domicilio_estado,domicilio_municipio,domicilio_cp&order=id_referencia.asc`,
         {
           headers: {
             apikey: SUPABASE_ANON_KEY,
@@ -821,7 +875,8 @@ useEffect(() => {
       ),
     ]);
 
-    const refsData = refsRes.ok ? await refsRes.json() : [];
+    if (!refsRes.ok) throw new Error('No se pudieron consultar las referencias personales.');
+    const refsData = await refsRes.json();
     const beneficiariosData = beneficiariosRes.ok
       ? await beneficiariosRes.json()
       : [];
@@ -843,7 +898,7 @@ const bancosData = await bancosRes.json();
     // Crear mapas para localizar rápidamente la información
     const referenciasMap = new Map();
     refsData.forEach((item) => {
-      referenciasMap.set(String(item.id_socio), item);
+      if (!referenciasMap.has(String(item.id_socio))) referenciasMap.set(String(item.id_socio), item);
     });
 
     const beneficiariosMap = new Map();
@@ -874,7 +929,7 @@ if (!String(referencia.telefono || '').trim()) {
   faltantes.push('Teléfono de referencia personal');
 }
 
-if (!String(referencia.direccion || '').trim()) {
+if (!tieneDomicilioRef(referencia)) {
   faltantes.push('Dirección de referencia personal');
 }
       }
@@ -1302,11 +1357,9 @@ const capturarFoto = () => {
   setPhotoUploading(true);
 
   try {
-    const extension =
-      photoFile.name?.split('.').pop()?.toLowerCase() ||
-      (photoFile.type === 'image/png' ? 'png' : 'jpg');
-
-    const path = `socio_${socioId}.${extension}`;
+    const extension = photoFile.type === 'image/png' ? 'png' : 'jpg';
+    // New uploads use a unique object path, not a reusable numeric ID.
+    const path = `socio_${socioId}_${crypto.randomUUID()}.${extension}`;
 
     const uploadUrl =
       `${SUPABASE_URL}/storage/v1/object/fotos-socios/${encodeURIComponent(path)}`;
@@ -1317,7 +1370,7 @@ const capturarFoto = () => {
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         'Content-Type': photoFile.type || 'image/jpeg',
-        'x-upsert': 'true',
+        'x-upsert': 'false',
         'cache-control': '0',
       },
       body: photoFile,
@@ -1434,6 +1487,8 @@ const crearUsuarioSocio = async (socioId) => {
 };
 
   const resetForm = () => {
+ referenciasOriginales.current = {personal:null,familiar:null};
+ setReferenciaId(null);
  setNewSocio({
   nombre: '',
   apellido_paterno: '',
@@ -1557,6 +1612,8 @@ setReferenciaFamiliar({
 
   // 🔹 Reset ahorro retiro
   setAhorroRetiro(false);
+  setAforeVinculado(false);
+  setConsultandoAfore(false);
 
   // 🔹 Reset foto socio
   setPhotoFile(null);
@@ -2148,10 +2205,10 @@ if (photoFile) {
   };
 }
 // ================= REFERENCIA PERSONAL =================
-if (referencia.nombre.trim() !== '') {
+if (referencia.nombre.trim() !== '' && referenciaCambio(referencia,referenciasOriginales.current.personal)) {
 
   const checkRef = await fetch(
-    `${SUPABASE_URL}/rest/v1/refs_fondo?id_socio=eq.${socioId}&select=*`,
+    `${SUPABASE_URL}/rest/v1/refs_fondo?id_socio=eq.${socioId}&select=*&order=id_referencia.asc`,
     {
       headers: {
         apikey: SUPABASE_ANON_KEY,
@@ -2229,13 +2286,16 @@ if (referencia.nombre.trim() !== '') {
       textoMayusculas(referencia.domicilio_referencias),
 
     direccion:
-      textoMayusculas(direccionReferenciaPersonal),
+      direccionDeReferencia(referencia,referenciasOriginales.current.personal,direccionReferenciaPersonal),
   };
 
   if (existingRef?.length > 0) {
-
+    const original = referenciasOriginales.current.personal;
+    const target = original ? existingRef.find(r => r.id_referencia === original.id_referencia) : existingRef[0];
+    if (!target) throw new Error('La referencia personal cambió. Vuelve a abrir el socio antes de editarla.');
+    const cambios = cambiosReferencia(payloadReferencia,referencia,original);
     const updateRef = await fetch(
-      `${SUPABASE_URL}/rest/v1/refs_fondo?id_referencia=eq.${existingRef[0].id_referencia}`,
+      `${SUPABASE_URL}/rest/v1/refs_fondo?id_socio=eq.${socioId}&id_referencia=eq.${target.id_referencia}`,
       {
         method: 'PATCH',
         headers: {
@@ -2243,7 +2303,7 @@ if (referencia.nombre.trim() !== '') {
           apikey: SUPABASE_ANON_KEY,
           Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         },
-        body: JSON.stringify(payloadReferencia),
+        body: JSON.stringify(cambios),
       }
     );
 
@@ -2286,10 +2346,10 @@ if (referencia.nombre.trim() !== '') {
 
 
 // ================= REFERENCIA FAMILIAR =================
-if (referenciaFamiliar.nombre.trim() !== '') {
+if (referenciaFamiliar.nombre.trim() !== '' && referenciaCambio(referenciaFamiliar,referenciasOriginales.current.familiar)) {
 
   const checkFamiliar = await fetch(
-    `${SUPABASE_URL}/rest/v1/refs_familiares_fondo?id_socio=eq.${socioId}&select=*`,
+    `${SUPABASE_URL}/rest/v1/refs_familiares_fondo?id_socio=eq.${socioId}&select=*&order=id_referencia_familiar.asc`,
     {
       headers: {
         apikey: SUPABASE_ANON_KEY,
@@ -2401,15 +2461,16 @@ if (referenciaFamiliar.nombre.trim() !== '') {
       ),
 
     direccion:
-      textoMayusculas(
-        direccionReferenciaFamiliar
-      ),
+      direccionDeReferencia(referenciaFamiliar,referenciasOriginales.current.familiar,direccionReferenciaFamiliar),
   };
 
   if (familiarExistente?.length > 0) {
-
+    const original = referenciasOriginales.current.familiar;
+    const target = original ? familiarExistente.find(r => r.id_referencia_familiar === original.id_referencia_familiar) : familiarExistente[0];
+    if (!target) throw new Error('La referencia familiar cambió. Vuelve a abrir el socio antes de editarla.');
+    const cambios = cambiosReferencia(payloadFamiliar,referenciaFamiliar,original);
     const updateFamiliar = await fetch(
-      `${SUPABASE_URL}/rest/v1/refs_familiares_fondo?id_referencia_familiar=eq.${familiarExistente[0].id_referencia_familiar}`,
+      `${SUPABASE_URL}/rest/v1/refs_familiares_fondo?id_socio=eq.${socioId}&id_referencia_familiar=eq.${target.id_referencia_familiar}`,
       {
         method: 'PATCH',
         headers: {
@@ -2418,7 +2479,7 @@ if (referenciaFamiliar.nombre.trim() !== '') {
           Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         },
 
-        body: JSON.stringify(payloadFamiliar),
+        body: JSON.stringify(cambios),
       }
     );
 
@@ -2711,6 +2772,10 @@ if (entidadSeleccionada !== '') {
   }
 }
 
+// Create AFORE only when the administrator explicitly selects yes.
+if (ahorroRetiro) {
+  await legacyAdminUser({action:'sync_afore',id_socio:socioId});
+}
 await fetchSocios(false);
 resetForm();
 
@@ -2721,8 +2786,64 @@ resetForm();
     setSaving(false);
   }
 };
+const abrirAforeSocio = async (socio) => {
+  if (ocupadoModalAfore || saving) return;
+  setModalAfore(socio);
+  setEstadoModalAfore(null);
+  setErrorModalAfore('');
+  setOcupadoModalAfore(true);
+  try {
+    const info = await legacyAdminUser({action:'afore_status',id_socio:socio.id_socio});
+    setEstadoModalAfore(info);
+  } catch (err) {
+    setErrorModalAfore(err.message || 'No fue posible consultar la afiliación.');
+  } finally {
+    setOcupadoModalAfore(false);
+  }
+};
+const activarAforeSocio = async () => {
+  if (!modalAfore || ocupadoModalAfore || !estadoModalAfore || estadoModalAfore.linked) return;
+  setOcupadoModalAfore(true);
+  setErrorModalAfore('');
+  try {
+    const info = await legacyAdminUser({action:'sync_afore',id_socio:modalAfore.id_socio});
+    if (!info?.linked || !info.id_afiliado) throw new Error('El servidor no confirmó la afiliación.');
+    setEstadoModalAfore(info);
+    if (editingSocio?.id_socio === modalAfore.id_socio) {
+      setAforeVinculado(true);
+      setAhorroRetiro(true);
+    }
+  } catch (err) {
+    setErrorModalAfore(err.message || 'No se pudo activar el AFORE.');
+  } finally {
+    setOcupadoModalAfore(false);
+  }
+};
+
 const handleEditClick = async (socio) => {
+  if (cargandoEdicion.current || saving) return;
+  cargandoEdicion.current = true;
+  setShowForm(false);
+  setError(null);
+  referenciasOriginales.current = {personal:null,familiar:null};
+  setReferencia(normalizarReferencia(null));
+  setReferenciaFamiliar(normalizarReferencia(null));
+  setBeneficiarioFoto(null);
+  setBeneficiarioDocumento(null);
   setEditingSocio(socio);
+  setAhorroRetiro(false);
+  setAforeVinculado(false);
+  setConsultandoAfore(true);
+  try {
+    const status = await legacyAdminUser({action:'afore_status',id_socio:socio.id_socio});
+    setAhorroRetiro(status.linked === true);
+    setAforeVinculado(status.linked === true);
+  } catch (_) {
+    // Do not infer an affiliation or modify it when the lookup fails.
+    setError('No fue posible consultar la afiliación AFORE. Intenta abrir la edición de nuevo.');
+  } finally {
+    setConsultandoAfore(false);
+  }
 
   setNewSocio({
   nombre:
@@ -2837,35 +2958,23 @@ if (documentoIdentidadInputRef.current) {
   setErrorMonto('');
 
   try {
-    const { data: refs } = await supabase
-      .from('refs_fondo')
-      .select('*')
-      .eq('id_socio', socio.id_socio)
-      .limit(1);
-
-    const { data: beneficiarios } = await supabase
-      .from('beneficiarios_fondo')
-      .select('*')
-      .eq('id_socio', socio.id_socio)
-      .limit(1);
-
-    const { data: bancos } = await supabase
-      .from('referencias_bancarias')
-      .select('*')
-      .eq('id_socio', socio.id_socio)
-      .limit(1);
-
-    const ref = refs?.[0];
-
-    setReferencia({
-      nombre: ref?.nombre || '',
-      apellido_paterno: ref?.apellido_paterno || '',
-      apellido_materno: ref?.apellido_materno || '',
-      telefono: ref?.telefono || '',
-      direccion: ref?.direccion || '',
-    });
-
+    const [refsResult,familiaresResult,beneficiariosResult,bancosResult] = await Promise.all([
+      supabase.from('refs_fondo').select('*').eq('id_socio',socio.id_socio).order('id_referencia',{ascending:true}).limit(1),
+      supabase.from('refs_familiares_fondo').select('*').eq('id_socio',socio.id_socio).order('id_referencia_familiar',{ascending:true}).limit(1),
+      supabase.from('beneficiarios_fondo').select('*').eq('id_socio',socio.id_socio).limit(1),
+      supabase.from('referencias_bancarias').select('*').eq('id_socio',socio.id_socio).limit(1)
+    ]);
+    for (const response of [refsResult,familiaresResult,beneficiariosResult,bancosResult]) {
+      if (response.error) throw new Error('No se pudo cargar la información completa. No se guardará una edición con datos incompletos.');
+    }
+    const ref = refsResult.data?.[0] || null;
+    const familiar = familiaresResult.data?.[0] || null;
+    referenciasOriginales.current = {personal:ref,familiar};
+    setReferencia(normalizarReferencia(ref));
+    setReferenciaFamiliar(normalizarReferencia(familiar));
     setReferenciaId(ref?.id_referencia || null);
+    const beneficiarios = beneficiariosResult.data;
+    const bancos = bancosResult.data;
 
     const ben = beneficiarios?.[0];
 
@@ -2888,7 +2997,11 @@ if (documentoIdentidadInputRef.current) {
   banco_otro: '',
 });
   } catch (err) {
-    console.error('Error cargando información del socio:', err);
+    alert(err.message || 'No se pudo recuperar la información del socio. Intenta nuevamente.');
+    setEditingSocio(null);
+    return;
+  } finally {
+    cargandoEdicion.current = false;
   }
 
  setShowFicha(false);
@@ -3010,8 +3123,13 @@ const abrirDocumentoIdentidadSocio = async (path) => {
       if (showForm) {
         resetForm();
       } else {
+        if (cargandoEdicion.current) return;
+        resetForm();
         setShowForm(true);
         setEditingSocio(null);
+        setAhorroRetiro(false);
+        setAforeVinculado(false);
+        setConsultandoAfore(false);
 
         setNewSocio({
           nombre: '',
@@ -4243,6 +4361,7 @@ domicilio_pais: '',
       <input
         type="radio"
         checked={ahorroRetiro}
+        disabled={consultandoAfore || aforeVinculado}
         onChange={() => setAhorroRetiro(true)}
       />
       Sí
@@ -4252,11 +4371,14 @@ domicilio_pais: '',
       <input
         type="radio"
         checked={!ahorroRetiro}
+        disabled={consultandoAfore || aforeVinculado}
         onChange={() => setAhorroRetiro(false)}
       />
       No
     </label>
   </div>
+  {aforeVinculado && <p className="text-xs text-emerald-700 mt-1">Afiliación AFORE vinculada. No se elimina al editar el socio.</p>}
+  {consultandoAfore && <p className="text-xs text-slate-500 mt-1">Consultando afiliación...</p>}
 </div>
 
 
@@ -4456,6 +4578,13 @@ domicilio_pais: '',
                 </button>
               )}
 
+              {isAdmin && (
+                <button type="button" onClick={e=>{e.stopPropagation();abrirAforeSocio(socio);}}
+                  disabled={ocupadoModalAfore || saving}
+                  className="w-full px-4 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-sm font-semibold">
+                  AFORE
+                </button>
+              )}
               {permisosSocios.puede_eliminar && (
                 <button
                   type="button"
@@ -4605,6 +4734,13 @@ domicilio_pais: '',
                     </button>
                   )}
 
+                  {isAdmin && (
+                    <button type="button" onClick={e=>{e.stopPropagation();abrirAforeSocio(socio);}}
+                      disabled={ocupadoModalAfore || saving} title="Consultar o activar AFORE"
+                      className="px-2 py-2 text-emerald-700 hover:bg-emerald-50 rounded-lg text-xs font-bold">
+                      AFORE
+                    </button>
+                  )}
                   {permisosSocios.puede_eliminar && (
                     <button
                       onClick={(e) => {
@@ -4639,6 +4775,32 @@ domicilio_pais: '',
   </div>
 )}
      
+      {modalAfore && (
+        <div role="dialog" aria-modal="true" aria-label="Afiliación AFORE" className="fixed inset-0 z-[80] bg-black/50 flex justify-center items-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-md space-y-4">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Afiliación AFORE</h3>
+              <p className="text-sm text-slate-700">{modalAfore.nombre} {modalAfore.apellido_paterno} {modalAfore.apellido_materno}</p>
+              <p className="text-xs text-slate-500">Socio #{modalAfore.id_socio}</p>
+            </div>
+            {ocupadoModalAfore && <p role="status" className="text-sm text-slate-500">Consultando o guardando afiliación...</p>}
+            {estadoModalAfore?.linked && <div role="status" className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-emerald-800">
+              <p className="font-semibold">AFORE vinculado correctamente</p>
+              <p className="text-sm mt-1">Afiliado #{estadoModalAfore.id_afiliado}. El socio puede consultar su AFORE al volver a ingresar al portal.</p>
+            </div>}
+            {estadoModalAfore && !estadoModalAfore.linked && <p className="text-sm text-slate-600">Confirma el alta del AFORE para este socio. Se usarán sus datos existentes sin modificar sus referencias, sus documentos ni su acceso.</p>}
+            {errorModalAfore && <p role="alert" className="text-sm text-red-700 bg-red-50 p-3 rounded-xl">{errorModalAfore}</p>}
+            <div className="flex justify-end gap-2 flex-wrap">
+              <button type="button" disabled={ocupadoModalAfore} onClick={()=>setModalAfore(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-800 disabled:opacity-50">Cerrar</button>
+              {estadoModalAfore && !estadoModalAfore.linked && (
+                <button type="button" disabled={ocupadoModalAfore} onClick={activarAforeSocio}
+                  className="px-4 py-2 rounded-xl bg-emerald-700 text-white font-semibold disabled:opacity-50">Activar AFORE</button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {/* Modal Confirmar Registro */}
       {showConfirmRegistro && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
