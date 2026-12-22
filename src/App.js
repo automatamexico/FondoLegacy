@@ -171,7 +171,7 @@ function App() {
       subscription.unsubscribe();
     };
     // The bootstrap uses only the initial component state; it must run once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  
   }, []);
 
   const handleLogout = async () => {
