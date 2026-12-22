@@ -1,3 +1,5 @@
+import { ProtectedImage, localInitialsAvatar } from './ProtectedAsset';
+import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
 import React, { useEffect, useMemo, useState } from 'react';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
@@ -22,7 +24,7 @@ const dateText = (value) => {
 
 const avatarFallback = (socio) => {
   const name = `${socio?.nombre || ''} ${socio?.apellido_paterno || ''}`.trim() || 'Socio';
-  return `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=0f766e&color=fff&size=160`;
+  return localInitialsAvatar(name);
 };
 
 const ProfileIcon = ({ name }) => {
@@ -59,7 +61,7 @@ const ProfileIcon = ({ name }) => {
 };
 
 const SocioPortalModule = ({ currentUser, onLogout }) => {
-  const idSocio = currentUser?.id_socio || localStorage.getItem('id_socio');
+  const idSocio = currentUser?.id_socio;
   const [active, setActive] = useState('inicio');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -114,10 +116,13 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
           setPagos([]);
         }
 
-        if (socioActual?.email) {
+        if (socioActual) {
           try {
+            const {data:authData,error:authError} = await supabase.auth.getUser();
+            const uid = authData?.user?.id;
+            if (authError || !uid) throw new Error('No se pudo verificar la sesión.');
             const aforeRes = await fetch(
-              `${SUPABASE_URL}/rest/v1/afore_afiliados?email=eq.${encodeURIComponent(socioActual.email)}&select=*`,
+              `${SUPABASE_URL}/rest/v1/afore_afiliados?user_id=eq.${encodeURIComponent(uid)}&select=id_afiliado,estatus,foto_url`,
               { headers }
             );
             if (!aforeRes.ok) throw new Error('No se encontró la información de afiliación AFORE.');
@@ -206,7 +211,7 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
         <div className="absolute -right-16 -top-16 w-56 h-56 rounded-full bg-white/10" />
         <div className="relative flex flex-col md:flex-row md:items-center md:justify-between gap-6">
           <div className="flex items-center gap-4">
-            <img src={socio?.foto_url || avatarFallback(socio)} alt="Socio" className="w-20 h-20 rounded-2xl object-cover border-2 border-white/40 shadow-lg" />
+            <ProtectedImage src={socio?.foto_url || avatarFallback(socio)} fallback={avatarFallback(socio)} alt="Socio" className="w-20 h-20 rounded-2xl object-cover border-2 border-white/40 shadow-lg" />
             <div>
               <p className="text-emerald-100 text-sm">Bienvenido a tu cuenta</p>
               <h1 className="text-2xl md:text-3xl font-bold">{nombreCompleto}</h1>
@@ -491,8 +496,9 @@ const MisPrestamos = () => (
     return (
       <div className="space-y-5">
         <section className="bg-white rounded-3xl border border-slate-200 p-6 text-center shadow-sm">
-          <img
+          <ProtectedImage
             src={fotoPerfil}
+            fallback={avatarFallback(socio)}
             alt={`Foto de ${nombreCompleto}`}
             onError={(event) => {
               event.currentTarget.onerror = null;

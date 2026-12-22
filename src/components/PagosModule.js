@@ -1,3 +1,4 @@
+import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/PagosModule.js
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 

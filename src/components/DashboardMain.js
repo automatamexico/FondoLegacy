@@ -1,3 +1,4 @@
+import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/DashboardMain.js
 import React, { useState, useEffect } from 'react';
 

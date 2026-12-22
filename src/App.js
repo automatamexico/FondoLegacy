@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { supabase, getPortalIdentity, authenticatedFetch as fetch } from './supabaseClient';
 import LoginForm from './components/LoginForm';
 import DashboardHeader from './components/DashboardHeader';
 import DashboardSidebar from './components/DashboardSidebar';
@@ -24,6 +25,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState(null);
   const [activeSection, setActiveSection] = useState('dashboard');
   const [workMode, setWorkMode] = useState(null);
@@ -48,34 +50,7 @@ function App() {
     }
 
     try {
-      let userId = getUserId(user);
-
-      if (!userId && user.email) {
-        const userRes = await fetch(
-          `${SUPABASE_URL}/rest/v1/usuarios_sistema?email=eq.${encodeURIComponent(user.email)}&select=id_usuario`,
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              apikey: SUPABASE_ANON_KEY,
-              Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-            },
-          }
-        );
-
-        const userData = await userRes.json();
-
-        if (userData?.length > 0) {
-          userId = userData[0].id_usuario;
-
-          const updatedUser = {
-            ...user,
-            id_usuario: userId,
-          };
-
-          setCurrentUser(updatedUser);
-          localStorage.setItem('currentUser', JSON.stringify(updatedUser));
-        }
-      }
+      const userId = getUserId(user);
 
       if (!userId) {
         setUserPermissions([]);
@@ -122,47 +97,90 @@ function App() {
     return userPermissions.includes(moduleId);
   };
 
-  useEffect(() => {
-    const storedUser = localStorage.getItem('currentUser');
+  // Keep a non-authoritative profile cache for old modules and the Android
+  // bridge. Only the authenticated session and RLS authorize database access.
+  const clearPortalState = () => {
+    setIsAuthenticated(false);
+    setCurrentUser(null);
+    setUserPermissions([]);
+    setWorkMode(null);
+    setMobileMenuOpen(false);
+    localStorage.removeItem('currentUser');
+    localStorage.removeItem('id_socio');
+    setActiveSection('dashboard');
+  };
 
-    if (storedUser) {
-      const user = JSON.parse(storedUser);
-      setCurrentUser(user);
-      setIsAuthenticated(true);
-
-      if (getUserRole(user) === 'usuario' && user.id_socio) {
-        localStorage.setItem('id_socio', user.id_socio);
-      }
-
-      loadUserPermissions(user);
-    }
-  }, []);
-
-  const handleLogin = async (user) => {
+  const handleLogin = async (session, shouldApply = () => true) => {
+    const user = await getPortalIdentity(session);
+    if (!shouldApply()) return;
     setCurrentUser(user);
-    setIsAuthenticated(true);
     localStorage.setItem('currentUser', JSON.stringify(user));
 
-    if (getUserRole(user) === 'usuario' && user.id_socio) {
-      localStorage.setItem('id_socio', user.id_socio);
+    if (user.role === 'usuario' && user.id_socio) {
+      localStorage.setItem('id_socio', String(user.id_socio));
     } else {
       localStorage.removeItem('id_socio');
     }
 
     const permisos = await loadUserPermissions(user);
-
+    if (!shouldApply()) return;
     setWorkMode(null);
-    setActiveSection(permisos?.[0] || 'dashboard');
+    setActiveSection(isAdminUser(user) ? 'dashboard' : (permisos?.[0] || 'dashboard'));
+    setIsAuthenticated(true);
   };
 
-  const handleLogout = () => {
-    setIsAuthenticated(false);
-    setCurrentUser(null);
-    setUserPermissions([]);
-    setWorkMode(null);
-    localStorage.removeItem('currentUser');
-    localStorage.removeItem('id_socio');
-    setActiveSection('dashboard');
+  useEffect(() => {
+    let active = true;
+    let generation = 0;
+
+    // Never use a legacy localStorage profile to bypass authentication.
+    clearPortalState();
+
+    const restore = async () => {
+      const version = ++generation;
+      const shouldApply = () => active && version === generation;
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        if (!shouldApply()) return;
+        if (data?.session) {
+          await handleLogin(data.session, shouldApply);
+        }
+      } catch (error) {
+        if (shouldApply()) {
+          clearPortalState();
+          await supabase.auth.signOut({ scope: 'local' });
+        }
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    };
+
+    void restore();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT' && active) {
+        generation += 1;
+        clearPortalState();
+        setAuthLoading(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+    // The bootstrap uses only the initial component state; it must run once.
+  
+  }, []);
+
+  const handleLogout = async () => {
+    clearPortalState();
+    try {
+      await supabase.auth.signOut({ scope: 'local' });
+    } catch (error) {
+      console.error('No se pudo cerrar la sesión en Supabase.', error);
+    }
   };
 
   const backToHomeSelect = () => {
@@ -183,7 +201,7 @@ function App() {
     const role = getUserRole(currentUser);
 
     if (currentUser && role === 'usuario') {
-      const idSocio = localStorage.getItem('id_socio');
+      const idSocio = currentUser.id_socio;
       if (!idSocio) {
         handleLogout();
         return null;
@@ -250,6 +268,10 @@ case 'auditoria-prestamos':
   );
     }
   };
+
+  if (authLoading) {
+    return <div className="min-h-screen flex items-center justify-center bg-[#022C20] text-white">Cargando Fondo Legacy…</div>;
+  }
 
   if (!isAuthenticated) {
     return <LoginForm onLogin={handleLogin} />;

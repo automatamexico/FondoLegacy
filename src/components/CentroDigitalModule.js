@@ -1,3 +1,5 @@
+import { ProtectedImage, ProtectedLink, ProtectedFrame } from './ProtectedAsset';
+import { supabase, authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/CentroDigitalModule.js
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import CameraCaptureModal from './CameraCaptureModal';
@@ -19,6 +21,54 @@ const headersSB = {
 };
 
 const BUCKET_FONDO = 'fondo-documentos';
+
+// Storage devuelve carpetas virtuales con id=null. Recorremos todos los
+// prefijos y sus páginas, conservando la ruta exacta de cada documento.
+// El SDK usa la sesión de Auth y las políticas RLS vigentes.
+async function listarArchivosFondo(storage) {
+  const limit = 100;
+  const folders = [''];
+  const visited = new Set();
+  const files = new Map();
+
+  while (folders.length) {
+    const prefix = folders.pop();
+    if (visited.has(prefix)) continue;
+    visited.add(prefix);
+
+    let offset = 0;
+    while (true) {
+      const { data, error } = await storage.list(prefix, {
+        limit,
+        offset,
+        sortBy: { column: 'name', order: 'asc' },
+      });
+      if (error) throw error;
+      const rows = data || [];
+      for (const item of rows) {
+        if (!item?.name || item.name === '.emptyFolderPlaceholder') continue;
+        const objectKey = prefix ? `${prefix}/${item.name}` : item.name;
+        if (item.id == null) {
+          if (!visited.has(objectKey)) folders.push(objectKey);
+          continue;
+        }
+        files.set(objectKey, {
+          ...item,
+          objectKey,
+          folder: prefix,
+          displayName: item.name.replace(/^\d{13}_/, ''),
+        });
+      }
+      if (rows.length < limit) break;
+      offset += rows.length;
+    }
+  }
+  const timeOf = (file) => Date.parse(file.updated_at || file.created_at || '') || 0;
+  return [...files.values()].sort(
+    (a,b) => timeOf(b)-timeOf(a) || a.objectKey.localeCompare(b.objectKey,'es')
+  );
+}
+
 
 // Quita acentos, espacios dobles y caracteres problemáticos en keys del Storage.
 function slugifyFilename(name) {
@@ -76,25 +126,6 @@ function formatFechaCorta(iso) {
   });
 }
 
-// === Helper: BORRAR objeto en Storage vía REST ===
-async function borrarObjetoStorage({ bucketId, keyOrPublicUrl }) {
-  if (!bucketId || !keyOrPublicUrl) throw new Error('bucketId y keyOrPublicUrl son requeridos');
-
-  let objectKey = keyOrPublicUrl;
-  const marker = `/storage/v1/object/public/${bucketId}/`;
-  const idx = keyOrPublicUrl.indexOf(marker);
-  if (idx !== -1) {
-    objectKey = decodeURIComponent(keyOrPublicUrl.substring(idx + marker.length));
-  }
-  const url = `${SUPABASE_URL}/storage/v1/object/${bucketId}/${encodeURIComponent(objectKey)}`;
-  const resp = await fetch(url, { method: 'DELETE', headers: headersSB });
-  if (!resp.ok) {
-    let msg = `${resp.status} ${resp.statusText}`;
-    try { const j = await resp.json(); if (j?.message) msg = j.message; } catch {}
-    throw new Error(`No se pudo borrar "${objectKey}": ${msg}`);
-  }
-}
-
 const CentroDigitalModule = () => {
   // --- búsqueda y selección de socio ---
   const [searchTerm, setSearchTerm] = useState('');
@@ -119,6 +150,7 @@ const [previewNombre, setPreviewNombre] =
 
 const [previewTipo, setPreviewTipo] =
   useState('');
+const [previewFondoFile, setPreviewFondoFile] = useState(null);
   
   // --- modal subida (SECCIÓN EXISTENTE) ---
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -132,7 +164,11 @@ const [subiendoFotoCamara, setSubiendoFotoCamara] =
   const authHeaders = useMemo(() => headersJSON(), []);
 
   // ====== NUEVA SECCIÓN: "Documentos y contratos del Fondo" ======
-  const [fondoFiles, setFondoFiles] = useState([]); // [{ name, id?, updated_at, created_at, metadata:{size, ...} }]
+  const [fondoFiles, setFondoFiles] = useState([]);
+  const [fondoSearch, setFondoSearch] = useState('');
+  const [fondoBusy, setFondoBusy] = useState(false);
+  const [fondoUploading, setFondoUploading] = useState(false);
+  const fondoRequest = useRef(0);
   const [fondoLoading, setFondoLoading] = useState(false);
   const [fondoError, setFondoError] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
@@ -200,6 +236,7 @@ const abrirPreview = ({
   url,
   nombre = 'Documento',
   tipo = '',
+  fondoFile = null,
 }) => {
   if (!url) return;
 
@@ -214,6 +251,7 @@ const abrirPreview = ({
     nombreLower.endsWith('.gif') ||
     nombreLower.endsWith('.webp');
 
+  setPreviewFondoFile(fondoFile);
   setPreviewUrl(url);
   setPreviewNombre(nombre);
   setPreviewTipo(
@@ -225,6 +263,7 @@ const abrirPreview = ({
 
 const cerrarPreview = () => {
   setShowPreviewModal(false);
+  setPreviewFondoFile(null);
   setPreviewUrl('');
   setPreviewNombre('');
   setPreviewTipo('');
@@ -404,69 +443,102 @@ const manejarFotoCapturada = async (archivoFoto) => {
   
   // ====================== NUEVA SECCIÓN: Fondo (bucket global) ======================
 
-  // Listar archivos del bucket con POST /object/list/{bucket}
+  // Listar documentos reales, tanto en la raíz como en las carpetas por fecha.
   const listarFondoDocumentos = async () => {
+    const request = ++fondoRequest.current;
     setFondoLoading(true);
     setFondoError('');
     setSelectedFile(null);
     try {
-      const resp = await fetch(
-        `${SUPABASE_URL}/storage/v1/object/list/${BUCKET_FONDO}`,
-        {
-          method: 'POST',
-          headers: headersJSON(),
-          body: JSON.stringify({
-            prefix: '', // raíz
-            limit: 1000,
-            offset: 0,
-            sortBy: { column: 'updated_at', order: 'desc' },
-          }),
-        }
-      );
-      if (!resp.ok) {
-        const e = await resp.json().catch(() => ({}));
-        throw new Error(e.message || `Error al listar: ${resp.statusText}`);
-      }
-      const files = await resp.json(); // array
-      const onlyFiles = (files || []).filter((x) => !!x.name && !x.id?.endsWith('/'));
-      setFondoFiles(onlyFiles);
+      const files = await listarArchivosFondo(supabase.storage.from(BUCKET_FONDO));
+      if (request === fondoRequest.current) setFondoFiles(files);
     } catch (e) {
-      setFondoError(e.message || 'No se pudieron listar los archivos del fondo.');
-      setFondoFiles([]);
+      if (request === fondoRequest.current) {
+        setFondoError(e.message || 'No se pudieron listar los archivos del fondo.');
+        setFondoFiles([]);
+      }
     } finally {
-      setFondoLoading(false);
+      if (request === fondoRequest.current) setFondoLoading(false);
     }
   };
 
   useEffect(() => {
     listarFondoDocumentos();
+    return () => { fondoRequest.current += 1; };
   }, []);
 
-  // Subir uno o varios archivos al bucket del fondo
+  const fondoFilesFiltrados = useMemo(() => {
+    const q = fondoSearch.trim().toLocaleLowerCase('es-MX');
+    if (!q) return fondoFiles;
+    return fondoFiles.filter(f =>
+      `${f.displayName} ${f.folder}`.toLocaleLowerCase('es-MX').includes(q)
+    );
+  }, [fondoFiles, fondoSearch]);
+
+  // Sólo se solicita una URL firmada tras elegir un archivo; no se guarda
+  // esa URL en la base de datos y nunca se usa un enlace público del bucket.
+  const abrirFondoArchivo = async (file) => {
+    if (!file?.objectKey || fondoBusy) return;
+    setFondoBusy(true);
+    setFondoError('');
+    try {
+      const {data,error} = await supabase.storage.from(BUCKET_FONDO)
+        .createSignedUrl(file.objectKey, 300);
+      if (error || !data?.signedUrl) throw error || new Error('No se recibió un enlace válido.');
+      abrirPreview({url:data.signedUrl, nombre:file.displayName, fondoFile:file});
+    } catch (e) {
+      setFondoError(e.message || 'No se pudo abrir el archivo.');
+    } finally {
+      setFondoBusy(false);
+    }
+  };
+
+  const descargarFondoArchivo = async (file) => {
+    if (!file?.objectKey || fondoBusy) return;
+    setFondoBusy(true);
+    setFondoError('');
+    try {
+      const {data,error} = await supabase.storage.from(BUCKET_FONDO)
+        .createSignedUrl(file.objectKey, 300, {download:file.displayName});
+      if (error || !data?.signedUrl) throw error || new Error('No se recibió un enlace válido.');
+      const anchor = document.createElement('a');
+      anchor.href = data.signedUrl;
+      anchor.download = file.displayName;
+      anchor.rel = 'noopener noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (e) {
+      setFondoError(e.message || 'No se pudo descargar el archivo.');
+      if (showPreviewModal) alert(e.message || 'No se pudo descargar el archivo.');
+    } finally {
+      setFondoBusy(false);
+    }
+  };
+
+  // Mantener organización por fecha, sin sobrescribir archivos previos.
   const subirFondoArchivos = async (fileList) => {
     const files = Array.from(fileList || []);
-    if (!files.length) return;
-
-    for (const file of files) {
-      try {
-        const key = buildObjectKey(file);
-        const resp = await fetch(
-          `${SUPABASE_URL}/storage/v1/object/${BUCKET_FONDO}/${encodeURIComponent(key)}`,
-          {
-            method: 'POST',
-            headers: { ...headersSB, 'x-upsert': 'true' },
-            body: file,
-          }
-        );
-        if (!resp.ok) {
-          const j = await resp.json().catch(() => ({}));
-          throw new Error(`Error subiendo "${file.name}": ${j?.message || resp.statusText}`);
+    if (!files.length || fondoUploading) return;
+    setFondoUploading(true);
+    setFondoError('');
+    const errors = [];
+    try {
+      for (const file of files) {
+        try {
+          const key = buildObjectKey(file);
+          const {error} = await supabase.storage.from(BUCKET_FONDO)
+            .upload(key, file, {upsert:false, contentType:file.type || 'application/octet-stream'});
+          if (error) throw error;
+        } catch (e) {
+          errors.push(`${file.name}: ${e.message || 'Error al subir'}`);
         }
-      } catch (e) {
-        alert(e.message);
       }
+      await listarFondoDocumentos();
+      if (errors.length) setFondoError(errors.join(' | '));
+    } finally {
+      setFondoUploading(false);
     }
-    await listarFondoDocumentos();
   };
 
   // Drag & drop handlers
@@ -483,25 +555,24 @@ const manejarFotoCapturada = async (archivoFoto) => {
     await subirFondoArchivos(e.dataTransfer.files);
   };
 
-  // Eliminar archivo seleccionado
+  // Sólo elimina el documento exacto seleccionado, nunca una carpeta.
   const confirmarBorrado = async () => {
-    if (!selectedFile) return;
+    if (!selectedFile?.objectKey || fondoBusy) return;
+    setFondoBusy(true);
+    setFondoError('');
     try {
-      await borrarObjetoStorage({
-        bucketId: BUCKET_FONDO,
-        keyOrPublicUrl: selectedFile.name, // pasamos la key (name) directa
-      });
+      const {error} = await supabase.storage.from(BUCKET_FONDO).remove([selectedFile.objectKey]);
+      if (error) throw error;
       setShowConfirmDelete(false);
       setSelectedFile(null);
       await listarFondoDocumentos();
     } catch (e) {
+      setFondoError(e.message || 'No se pudo borrar el archivo.');
       alert(e.message || 'No se pudo borrar el archivo.');
+    } finally {
+      setFondoBusy(false);
     }
   };
-
-  // Construir URL pública de un objeto
-  const publicUrlFor = (name) =>
-    `${SUPABASE_URL}/storage/v1/object/public/${BUCKET_FONDO}/${encodeURIComponent(name)}`;
 
   // ====================== UI ======================
   return (
@@ -623,7 +694,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
   <div className="min-w-0 border border-slate-200 rounded-xl p-4">
                   <div className="flex items-center mb-3">
                     <div className="w-10 h-10 bg-slate-100 rounded-lg overflow-hidden mr-3">
-                      <img src={fotoUrlSocio} alt="Foto del socio" className="w-full h-full object-cover" />
+                      <ProtectedImage src={fotoUrlSocio} alt="Foto del socio" className="w-full h-full object-cover" />
                     </div>
                  <div className="min-w-0">
   <h4 className="font-medium text-slate-900 break-words">
@@ -732,7 +803,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
         Abrir
       </button>
 
-      <a
+      <ProtectedLink
         href={doc.url_documento}
         download
         className="
@@ -747,7 +818,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
         "
       >
         Descargar
-      </a>
+      </ProtectedLink>
     </div>
   </div>
 ))}
@@ -921,12 +992,17 @@ const manejarFotoCapturada = async (archivoFoto) => {
             <p className="text-slate-700 font-medium">Arrastra y suelta tus archivos aquí</p>
             <p className="text-sm text-slate-500 mb-4">o</p>
             <label className="inline-block px-4 py-2 bg-slate-800 text-white rounded-lg cursor-pointer hover:bg-slate-900">
-              Seleccionar archivos
+              {fondoUploading ? 'Subiendo archivos…' : 'Seleccionar archivos'}
               <input
                 type="file"
                 multiple
                 className="hidden"
-                onChange={(e) => subirFondoArchivos(e.target.files)}
+                disabled={fondoUploading}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void subirFondoArchivos(files);
+                }}
                 accept="
                   image/*,
                   application/pdf,
@@ -944,69 +1020,72 @@ const manejarFotoCapturada = async (archivoFoto) => {
               />
             </label>
 
-            {fondoError && <p className="text-red-600 mt-4">{fondoError}</p>}
+            {fondoUploading && <p className="text-blue-700 mt-4" role="status">Subiendo y actualizando el explorador…</p>}
+            {fondoError && <p className="text-red-600 mt-4 break-words" role="alert">{fondoError}</p>}
           </div>
 
-          {/* Explorador */}
-          <div className="border border-slate-200 rounded-2xl p-4 max-h-[460px] overflow-y-auto">
-            <div className="flex items-center justify-between mb-3">
-              <h4 className="font-semibold text-slate-900">Archivos del fondo</h4>
+          {/* Explorador: documentos de todas las carpetas, no carpetas virtuales */}
+          <div className="min-w-0 border border-slate-200 rounded-2xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h4 className="font-semibold text-slate-900">Archivos del fondo</h4>
+                {!fondoLoading && <p className="text-xs text-slate-500">{fondoFiles.length} archivos</p>}
+              </div>
               <button
+                type="button"
                 onClick={listarFondoDocumentos}
-                className="px-3 py-1.5 text-sm rounded-lg bg-slate-100 hover:bg-slate-200"
+                disabled={fondoLoading || fondoUploading || fondoBusy}
+                className="px-3 py-1.5 text-sm rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-50"
               >
                 Actualizar
               </button>
             </div>
-
-            {fondoLoading && <p className="text-slate-600">Cargando...</p>}
-            {!fondoLoading && fondoFiles.length === 0 && (
+            <input
+              type="search"
+              value={fondoSearch}
+              onChange={(e) => setFondoSearch(e.target.value)}
+              placeholder="Buscar archivo o fecha…"
+              aria-label="Buscar documentos del fondo"
+              className="w-full mb-3 px-3 py-2 text-sm border border-slate-200 rounded-lg"
+            />
+            {fondoLoading && <p className="text-slate-600" role="status">Cargando archivos…</p>}
+            {!fondoLoading && !fondoError && fondoFiles.length === 0 && (
               <p className="text-slate-500">Aún no hay archivos.</p>
             )}
-
-            {!fondoLoading && fondoFiles.length > 0 && (
-              <div className="space-y-2">
-                {fondoFiles.map((f) => {
-                  const url = publicUrlFor(f.name);
+            {!fondoLoading && fondoFiles.length > 0 && fondoFilesFiltrados.length === 0 && (
+              <p className="text-slate-500">No se encontraron archivos con esa búsqueda.</p>
+            )}
+            {!fondoLoading && fondoFilesFiltrados.length > 0 && (
+              <div className="space-y-2 max-h-[460px] overflow-y-auto">
+                {fondoFilesFiltrados.map((f) => {
                   const size = f?.metadata?.size;
-                  const previewable = isPreviewable(f.name);
+                  const previewable = isPreviewable(f.displayName);
+                  const busy = fondoBusy || fondoUploading;
                   return (
-                    <div
-                      key={f.id || f.name}
-                      className={`p-3 rounded-xl border flex items-center justify-between ${selectedFile?.name === f.name ? 'bg-blue-50 border-blue-200' : 'bg-white border-slate-200 hover:bg-slate-50'}`}
-                      onClick={() => setSelectedFile(f)}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-slate-900 truncate">{f.name.split('/').slice(-1)[0]}</div>
-                        <div className="text-xs text-slate-500">
-                          {formatFechaCorta(f.updated_at || f.created_at)} • {size ? formatBytes(size) : '-'}
+                    <div key={f.objectKey} className="p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 min-w-0">
+                      <div className="min-w-0 mb-3">
+                        <div className="font-medium text-slate-900 whitespace-normal break-all" title={f.displayName}>{f.displayName}</div>
+                        <div className="text-xs text-slate-500 mt-1 break-words">
+                          {formatFechaCorta(f.updated_at || f.created_at)} · {size != null ? formatBytes(size) : 'Tamaño no disponible'}
                         </div>
+                        {f.folder && <div className="text-xs text-slate-500 mt-1 break-all">Carpeta: {f.folder}</div>}
                       </div>
-                      <div className="flex items-center gap-2 ml-3 flex-shrink-0">
-                        {/* Solo mostrar "Abrir" si es previsualizable en navegador */}
+                      <div className="flex flex-wrap items-center gap-2">
                         {previewable && (
-                          <a
-                            href={url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-700"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                          <button type="button" disabled={busy}
+                            onClick={() => abrirFondoArchivo(f)}
+                            className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50">
                             Abrir
-                          </a>
+                          </button>
                         )}
-                        <a
-                          href={url}
-                          download
-                          className="px-3 py-1.5 text-sm rounded-lg bg-slate-100 hover:bg-slate-200"
-                          onClick={(e) => e.stopPropagation()}
-                        >
+                        <button type="button" disabled={busy}
+                          onClick={() => descargarFondoArchivo(f)}
+                          className="px-3 py-1.5 text-sm rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-50">
                           Descargar
-                        </a>
-                        <button
-                          className="px-3 py-1.5 text-sm rounded-lg bg-red-600 text-white hover:bg-red-700"
-                          onClick={(e) => { e.stopPropagation(); setSelectedFile(f); setShowConfirmDelete(true); }}
-                        >
+                        </button>
+                        <button type="button" disabled={busy}
+                          onClick={() => { setSelectedFile(f); setShowConfirmDelete(true); }}
+                          className="px-3 py-1.5 text-sm rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50">
                           Eliminar
                         </button>
                       </div>
@@ -1015,6 +1094,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
                 })}
               </div>
             )}
+            {fondoBusy && <p className="text-sm text-slate-500 mt-3" role="status">Procesando archivo…</p>}
           </div>
         </div>
       </div>
@@ -1058,14 +1138,14 @@ const manejarFotoCapturada = async (archivoFoto) => {
       <div className="flex-1 min-h-0 bg-slate-900 overflow-auto">
         {previewTipo === 'imagen' ? (
           <div className="w-full h-full flex items-center justify-center p-3">
-            <img
+            <ProtectedImage
               src={previewUrl}
               alt={previewNombre}
               className="max-w-full max-h-full object-contain"
             />
           </div>
         ) : (
-          <iframe
+          <ProtectedFrame
             src={previewUrl}
             title={previewNombre}
             className="w-full h-full bg-white border-0"
@@ -1075,13 +1155,21 @@ const manejarFotoCapturada = async (archivoFoto) => {
 
       {/* Pie */}
       <div className="flex flex-col sm:flex-row justify-end gap-2 p-3 border-t border-slate-200">
-        <a
-          href={previewUrl}
-          download
-          className="w-full sm:w-auto text-center px-4 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
-        >
-          Descargar
-        </a>
+        {previewFondoFile ? (
+          <button type="button" disabled={fondoBusy}
+            onClick={() => descargarFondoArchivo(previewFondoFile)}
+            className="w-full sm:w-auto text-center px-4 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 disabled:opacity-50">
+            {fondoBusy ? 'Preparando…' : 'Descargar'}
+          </button>
+        ) : (
+          <ProtectedLink
+            href={previewUrl}
+            download
+            className="w-full sm:w-auto text-center px-4 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
+          >
+            Descargar
+          </ProtectedLink>
+        )}
 
         <button
           type="button"
@@ -1102,7 +1190,8 @@ const manejarFotoCapturada = async (archivoFoto) => {
             <h3 className="text-lg font-semibold mb-2">Confirmar eliminación</h3>
             <p className="text-slate-700">
               ¿Está seguro que desea borrar el archivo<br />
-              <span className="font-medium">{selectedFile.name.split('/').slice(-1)[0]}</span>?
+              <span className="font-medium break-all">{selectedFile.displayName}</span>?
+              {selectedFile.folder && <span className="block text-xs text-slate-500 mt-1 break-all">Carpeta: {selectedFile.folder}</span>}
             </p>
             <div className="flex justify-end gap-2 mt-5">
               <button
@@ -1113,6 +1202,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
               </button>
               <button
                 onClick={confirmarBorrado}
+                disabled={fondoBusy}
                 className="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700"
               >
                 Aceptar

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 
-const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
+import { supabase } from '../supabaseClient';
 
 const LoginForm = ({ onLogin }) => {
   const [credentials, setCredentials] = useState({
@@ -23,50 +22,24 @@ const LoginForm = ({ onLogin }) => {
     }
 
     try {
-      // 1. Consultar la tabla usuarios_sistema por el email
-      const response = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema?email=eq.${credentials.email}&select=*`, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'apikey': SUPABASE_ANON_KEY,
-          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
-        }
+      const { data, error: authError } = await supabase.auth.signInWithPassword({
+        email: credentials.email.trim(),
+        password: credentials.password
       });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(`Error al buscar usuario: ${response.statusText} - ${errorData.message || 'Error desconocido'}`);
-      }
-
-      const users = await response.json();
-
-      if (users.length === 0) {
-        setError('Email o contraseña incorrectos.');
-        setLoading(false);
+      if (authError || !data?.session) {
+        setError('Correo o contraseña incorrectos.');
         return;
       }
 
-      const user = users[0];
-
-      // 2. Verificar contraseña (en producción debería ir hasheada)
-      if (user.contrasena !== credentials.password) {
-        setError('Email o contraseña incorrectos.');
-        setLoading(false);
-        return;
+      try {
+        await onLogin(data.session);
+      } catch (profileError) {
+        await supabase.auth.signOut({ scope: 'local' });
+        setError(profileError.message || 'No se pudo habilitar tu acceso.');
       }
-
-      // 3. OK -> notificar a la app
-      onLogin({
-        id: user.id_usuario,
-        name: user.nombre_usuario || user.email,
-        role: user.rol,
-        id_socio: user.id_socio,
-        email: user.email
-      });
-
     } catch (err) {
-      console.error("Error en el login:", err);
-      setError(`Error al iniciar sesión: ${err.message}`);
+      setError('No se pudo iniciar sesión. Revisa tu conexión e intenta nuevamente.');
     } finally {
       setLoading(false);
     }

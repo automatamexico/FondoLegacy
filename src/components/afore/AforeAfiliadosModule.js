@@ -1,4 +1,4 @@
-console.log("🔥 AforeAfiliadosModule ACTIVO 🔥");
+import { ProtectedImage } from '../ProtectedAsset';
 
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../supabaseClient";
@@ -146,7 +146,7 @@ className="w-full md:w-auto px-5 py-2 bg-blue-600 text-white rounded-xl shadow-m
           className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4 cursor-pointer"
         >
           <div className="flex items-center gap-3">
-            <img
+            <ProtectedImage
               src={a.foto_url || avatarFallback(a)}
               className="w-14 h-14 rounded-full object-cover border shrink-0"
               alt="foto"
@@ -252,7 +252,7 @@ className="w-full md:w-auto px-5 py-2 bg-blue-600 text-white rounded-xl shadow-m
               onClick={() => setFicha(a)}
             >
               <td className="py-4 px-4">
-                <img
+                <ProtectedImage
                   src={a.foto_url || avatarFallback(a)}
                   className="w-10 h-10 rounded-full object-cover border"
                   alt="foto"
@@ -375,3 +375,4 @@ className="w-full md:w-auto px-5 py-2 bg-blue-600 text-white rounded-xl shadow-m
 };
 
 export default AforeAfiliadosModule;
+

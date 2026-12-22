@@ -1,3 +1,4 @@
+import { authenticatedFetch as fetch, legacyAdminUser } from '../supabaseClient';
 import React, { useState, useEffect, useRef } from 'react';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
@@ -28,6 +29,12 @@ const defaultForm = {
   activo: true,
 };
 
+const nombreUsuario = (user) => {
+  const socio = Array.isArray(user.socios) ? user.socios[0] : user.socios;
+  const full = [socio?.nombre,socio?.apellido_paterno,socio?.apellido_materno]
+    .filter(Boolean).join(' ').trim();
+  return full || user.nombre || user.usuario || 'Sin nombre registrado';
+};
 const UsuariosModule = () => {
   const [usersList, setUsersList] = useState([]);
   const [permissions, setPermissions] = useState({});
@@ -39,6 +46,14 @@ const UsuariosModule = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetPass, setResetPass] = useState('');
+  const [resetConfirm, setResetConfirm] = useState('');
+  const [resetPin, setResetPin] = useState('');
+  const [resetVisible, setResetVisible] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetSuccess, setResetSuccess] = useState('');
 
   // ================= PIN ADMINISTRATIVO =================
 
@@ -308,7 +323,7 @@ const fetchPinStatus = async () => {
     setError(null);
 
     try {
-      const response = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema?select=*&order=id_usuario.asc`, {
+      const response = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema?select=id_usuario,nombre,usuario,email,rol,id_socio,activo,socios(nombre,apellido_paterno,apellido_materno)&order=id_usuario.asc`, {
         headers,
       });
 
@@ -363,10 +378,10 @@ const fetchPinStatus = async () => {
   const openEditForm = (user) => {
     setEditingUser(user);
     setForm({
-      nombre: user.nombre || '',
+      nombre: nombreUsuario(user),
       usuario: user.usuario || '',
       email: user.email || '',
-      contrasena: user.contrasena || '',
+      contrasena: '',
       rol: user.rol || 'usuario',
       id_socio: user.id_socio || '',
       activo: user.activo !== false,
@@ -411,10 +426,11 @@ setTimeout(() => {
   };
 
   const savePermissions = async (idUsuario) => {
-    await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo?id_usuario=eq.${idUsuario}`, {
+    const removed = await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo?id_usuario=eq.${idUsuario}`, {
       method: 'DELETE',
       headers,
     });
+    if (!removed.ok) throw new Error('No se pudieron actualizar los permisos.');
 
     const rows = Object.entries(selectedPerms)
       .filter(([, p]) => p.puede_ver || p.puede_crear || p.puede_editar || p.puede_eliminar)
@@ -429,7 +445,7 @@ setTimeout(() => {
 
     if (rows.length === 0) return;
 
-    await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo`, {
+    const added = await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo`, {
       method: 'POST',
       headers: {
         ...headers,
@@ -437,6 +453,7 @@ setTimeout(() => {
       },
       body: JSON.stringify(rows),
     });
+    if (!added.ok) throw new Error('Perfil guardado, pero no se guardaron los permisos.');
   };
 
 // ======================================================
@@ -667,44 +684,10 @@ const guardarPinAdministrador = async () => {
         activo: form.activo,
       };
 
-      let idUsuario;
-
-      if (editingUser) {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema?id_usuario=eq.${editingUser.id_usuario}`, {
-          method: 'PATCH',
-          headers: {
-            ...headers,
-            Prefer: 'return=representation',
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.message || 'No se pudo actualizar usuario');
-        }
-
-        const data = await res.json();
-        idUsuario = data[0].id_usuario;
-      } else {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema`, {
-          method: 'POST',
-          headers: {
-            ...headers,
-            Prefer: 'return=representation',
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.message || 'No se pudo crear usuario');
-        }
-
-        const data = await res.json();
-        idUsuario = data[0].id_usuario;
-      }
-
+      const saved = await legacyAdminUser({
+        action:'save', id_usuario:editingUser?.id_usuario ?? null, user:payload
+      });
+      const idUsuario = saved.id_usuario;
       await savePermissions(idUsuario);
       await fetchUsers();
       resetForm();
@@ -716,20 +699,11 @@ const guardarPinAdministrador = async () => {
   };
 
   const deleteUser = async (user) => {
-    if (!window.confirm(`¿Eliminar usuario ${user.email}?`)) return;
-
+    if (!window.confirm(`¿Desactivar el acceso de ${user.email}? Se conservarán sus registros.`)) return;
     setSaving(true);
+    setError(null);
     try {
-      await fetch(`${SUPABASE_URL}/rest/v1/permisos_modulos_fondo?id_usuario=eq.${user.id_usuario}`, {
-        method: 'DELETE',
-        headers,
-      });
-
-      await fetch(`${SUPABASE_URL}/rest/v1/usuarios_sistema?id_usuario=eq.${user.id_usuario}`, {
-        method: 'DELETE',
-        headers,
-      });
-
+      await legacyAdminUser({action:'disable',id_usuario:user.id_usuario});
       await fetchUsers();
     } catch (err) {
       setError(err.message);
@@ -738,8 +712,55 @@ const guardarPinAdministrador = async () => {
     }
   };
 
+  const openResetPassword = (user) => {
+    setResetTarget(user);
+    setResetPass('');
+    setResetConfirm('');
+    setResetPin('');
+    setResetVisible(false);
+    setResetError('');
+    setResetSuccess('');
+  };
+  const closeResetPassword = () => {
+    setResetTarget(null);
+    setResetPass('');
+    setResetConfirm('');
+    setResetPin('');
+    setResetVisible(false);
+    setResetError('');
+  };
+  const submitResetPassword = async (e) => {
+    e.preventDefault();
+    setResetError('');
+    if (!resetTarget || resetBusy) return;
+    if (resetPass.length < 10 || resetPass.length > 128 || resetPass === 'AUTH_MANAGED') {
+      setResetError('Introduce una contraseña válida de 10 a 128 caracteres.');
+      return;
+    }
+    if (resetPass !== resetConfirm) {
+      setResetError('Las contraseñas no coinciden.');
+      return;
+    }
+    if (!/^\d{6}$/.test(resetPin)) {
+      setResetError('Introduce tu PIN administrativo de 6 dígitos.');
+      return;
+    }
+    const name = nombreUsuario(resetTarget);
+    try {
+      setResetBusy(true);
+      await legacyAdminUser({action:'reset_password',id_usuario:resetTarget.id_usuario,password:resetPass,pin:resetPin});
+      closeResetPassword();
+      setResetSuccess(`Contraseña restablecida para ${name}. La anterior ya no permite iniciar sesión.`);
+    } catch (err) {
+      setResetError(err.message || 'No se pudo restablecer la contraseña.');
+      setResetPin('');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
   const filteredUsers = usersList.filter((user) =>
-    `${user.email || ''} ${user.rol || ''} ${user.nombre || ''}`
+    `${user.email || ''} ${user.rol || ''} ${nombreUsuario(user)} ${user.usuario || ''} ${user.id_socio || ''}`
       .toLowerCase()
       .includes(searchTerm.toLowerCase())
   );
@@ -965,14 +986,25 @@ if (!usuariosAutorizado) {
                 required
               />
 
-              <input
-                type="text"
-                placeholder="Contraseña"
+              {editingUser ? (
+                <div className="px-4 py-3 border border-slate-200 rounded-xl bg-slate-50">
+                  <p className="text-sm font-semibold text-slate-700">Contraseña protegida</p>
+                  <p className="text-xs text-slate-500 mt-1">No se puede consultar la anterior.</p>
+                  {editingUser.rol === 'usuario' && <button type="button"
+                    onClick={() => openResetPassword(editingUser)}
+                    className="mt-2 text-sm font-semibold text-blue-700 hover:underline">Restablecer contraseña</button>}
+                </div>
+              ) : <input
+                type="password"
+                autoComplete="new-password"
+                minLength={10}
+                maxLength={128}
+                placeholder="Contraseña (mínimo 10 caracteres)"
                 value={form.contrasena}
                 onChange={(e) => setForm({ ...form, contrasena: e.target.value })}
                 className="px-4 py-3 border border-slate-200 rounded-xl"
                 required
-              />
+              />}
 
               <select
                 value={form.rol}
@@ -980,8 +1012,6 @@ if (!usuariosAutorizado) {
                 className="px-4 py-3 border border-slate-200 rounded-xl"
               >
                 <option value="admin">Admin</option>
-                <option value="supervisor">Supervisor</option>
-                <option value="capturista">Capturista</option>
                 <option value="usuario">Usuario / Socio</option>
               </select>
 
@@ -1369,6 +1399,43 @@ if (!usuariosAutorizado) {
 
 )}
         
+      {resetSuccess && <div role="status" className="mb-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-between gap-3">
+        <span>{resetSuccess}</span>
+        <button type="button" onClick={() => setResetSuccess('')} className="text-sm font-semibold">Cerrar</button>
+      </div>}
+      {resetTarget && (
+        <div role="dialog" aria-modal="true" aria-label="Restablecer contraseña" className="fixed inset-0 z-[10000] bg-black/60 flex items-center justify-center p-4">
+          <form onSubmit={submitResetPassword} className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <div>
+              <h3 className="text-xl font-bold text-slate-900">Restablecer contraseña</h3>
+              <p className="text-sm text-slate-600 mt-1">{nombreUsuario(resetTarget)} · Socio #{resetTarget.id_socio}</p>
+              <p className="text-sm text-slate-600 break-all">{resetTarget.email}</p>
+            </div>
+            <p className="text-sm text-indigo-800 bg-indigo-50 p-3 rounded-xl">Define una nueva contraseña y compártela con el socio de forma privada. No podrás volver a consultarla.</p>
+            <label className="block text-sm font-semibold">Nueva contraseña
+              <input type={resetVisible ? 'text' : 'password'} autoComplete="new-password" minLength={10} maxLength={128} required
+                value={resetPass} onChange={e=>setResetPass(e.target.value)} disabled={resetBusy}
+                className="mt-1 w-full px-4 py-3 rounded-xl border border-slate-200" />
+            </label>
+            <label className="block text-sm font-semibold">Confirmar nueva contraseña
+              <input type={resetVisible ? 'text' : 'password'} autoComplete="new-password" required
+                value={resetConfirm} onChange={e=>setResetConfirm(e.target.value)} disabled={resetBusy}
+                className="mt-1 w-full px-4 py-3 rounded-xl border border-slate-200" />
+            </label>
+            <label className="flex gap-2 text-sm items-center"><input type="checkbox" checked={resetVisible} onChange={e=>setResetVisible(e.target.checked)} /> Mostrar la nueva contraseña</label>
+            <label className="block text-sm font-semibold">Tu PIN administrativo
+              <input type="password" inputMode="numeric" maxLength={6} autoComplete="off" required
+                value={resetPin} onChange={e=>setResetPin(e.target.value.replace(/\D/g,''))} disabled={resetBusy}
+                className="mt-1 w-full px-4 py-3 rounded-xl border border-slate-200" />
+            </label>
+            {resetError && <p role="alert" className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{resetError}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={resetBusy} onClick={closeResetPassword} className="px-4 py-2 rounded-xl border border-slate-200">Cancelar</button>
+              <button type="submit" disabled={resetBusy} className="px-4 py-2 rounded-xl bg-indigo-700 text-white font-semibold disabled:opacity-50">{resetBusy ? 'Restableciendo...' : 'Restablecer contraseña'}</button>
+            </div>
+          </form>
+        </div>
+      )}
       <div className="bg-white rounded-2xl shadow-lg border border-slate-200 p-5 md:p-6">
         <div className="mb-6">
           <input
@@ -1389,6 +1456,7 @@ if (!usuariosAutorizado) {
               <thead>
                 <tr className="border-b border-slate-200 text-slate-700">
                   <th className="py-3 px-4">ID</th>
+<th className="py-3 px-4">Nombre completo</th>
 <th className="py-3 px-4">Email</th>
 <th className="py-3 px-4">Rol</th>
 <th className="py-3 px-4">Activo</th>
@@ -1405,7 +1473,8 @@ if (!usuariosAutorizado) {
                 {filteredUsers.map((user) => (
                   <tr key={user.id_usuario} className="border-b border-slate-100 hover:bg-slate-50">
                     <td className="py-4 px-4">{user.id_usuario}</td>
-                    <td className="py-4 px-4 font-medium">{user.email}</td>
+                    <td className="py-4 px-4 font-semibold text-slate-900 min-w-[180px]">{nombreUsuario(user)}</td>
+                    <td className="py-4 px-4 break-all text-slate-700">{user.email}</td>
                     <td className="py-4 px-4">{user.rol}</td>
                     <td className="py-4 px-4">{user.activo === false ? 'No' : 'Sí'}</td>
                     <td className="py-4 px-4">{user.id_socio || 'N/A'}</td>
@@ -1456,18 +1525,25 @@ if (!usuariosAutorizado) {
 
 </td>
                     <td className="py-4 px-4">
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
+                        {user.rol === 'usuario' && <button type="button"
+                          onClick={() => openResetPassword(user)}
+                          className="px-3 py-2 text-indigo-700 hover:bg-indigo-50 rounded-lg font-medium">
+                          Restablecer contraseña
+                        </button>}
                         <button
                           onClick={() => openEditForm(user)}
+                          disabled={user.id_usuario === 999 || user.id_usuario === currentUserId}
                           className="px-3 py-2 text-blue-600 hover:bg-blue-50 rounded-lg"
                         >
                           Editar
                         </button>
                         <button
                           onClick={() => deleteUser(user)}
+                          disabled={user.id_usuario === 999 || user.id_usuario === currentUserId}
                           className="px-3 py-2 text-red-600 hover:bg-red-50 rounded-lg"
                         >
-                          Eliminar
+                          Desactivar
                         </button>
                       </div>
                     </td>
