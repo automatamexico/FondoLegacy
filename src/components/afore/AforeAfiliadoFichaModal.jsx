@@ -188,11 +188,6 @@ setReferenciaBancaria(null);
           </div>
 
           <div className="p-3 bg-slate-50 rounded-lg">
-            <div className="text-xs text-slate-500">Contraseña</div>
-            <div className="font-medium break-all">{afiliado.contraseña || "-"}</div>
-          </div>
-
-          <div className="p-3 bg-slate-50 rounded-lg">
             <div className="text-xs text-slate-500">Estatus</div>
             <div className="font-medium">{afiliado.estatus || "-"}</div>
           </div>
