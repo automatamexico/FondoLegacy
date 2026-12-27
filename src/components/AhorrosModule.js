@@ -1,9 +1,350 @@
 import { authenticatedFetch as fetch } from '../supabaseClient';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { convertirFechaHoraLocal, obtenerFechaLocal, obtenerFechaHoraLocalISO } from '../utils/dateFormatter';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
+
+// Selector paginado de socios para el registro de ahorros.
+const TAMANO_PAGINA_SOCIOS = 20;
+const nombreSocioAhorro = (socio) => [socio.nombre, socio.apellido_paterno, socio.apellido_materno].filter(Boolean).join(' ');
+const etiquetaSocioAhorro = (socio) => '#' + socio.id_socio + ' — ' + nombreSocioAhorro(socio);
+
+const parametrosSociosAhorro = (busqueda, pagina = 0, idExacto = '') => {
+  const params = new URLSearchParams({
+    select: 'id_socio,nombre,apellido_paterno,apellido_materno',
+    order: 'id_socio.asc',
+    limit: String(idExacto ? 1 : TAMANO_PAGINA_SOCIOS + 1),
+    offset: String(idExacto ? 0 : pagina * TAMANO_PAGINA_SOCIOS),
+  });
+  const texto = String(idExacto || busqueda || '').trim();
+  if (/^#?\s*\d+$/.test(texto)) {
+    params.set('id_socio', 'eq.' + texto.replace(/[^\d]/g, ''));
+  } else if (texto) {
+    const palabras = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().match(/[a-z0-9]+/g)?.slice(0, 8) || [];
+    const equivalencias = { a: '[aáàäâ]', e: '[eéèëê]', i: '[iíìïî]',
+      o: '[oóòöô]', u: '[uúùüû]', n: '[nñ]' };
+    if (palabras.length) {
+      const condiciones = palabras.map((palabra) => {
+        const patron = Array.from(palabra.slice(0, 40)).map((c) => equivalencias[c] || c).join('');
+        return 'or(' + ['nombre', 'apellido_paterno', 'apellido_materno']
+          .map((columna) => columna + '.imatch.' + patron).join(',') + ')';
+      });
+      params.set('and', '(' + condiciones.join(',') + ')');
+    } else {
+      params.set('id_socio', 'eq.0');
+    }
+  }
+  return params.toString();
+};
+
+const consultarSociosAhorro = async (busqueda, pagina, idExacto, signal) => {
+  const response = await fetch(SUPABASE_URL + '/rest/v1/socios?' + parametrosSociosAhorro(busqueda, pagina, idExacto), {
+    headers: { apikey: SUPABASE_ANON_KEY }, signal,
+  });
+  if (!response.ok) throw new Error('No se pudieron consultar los socios.');
+  const filas = await response.json();
+  if (!Array.isArray(filas)) throw new Error('Respuesta inválida al consultar los socios.');
+  return filas;
+};
+
+const SelectorSocioAhorro = ({ valor, onChange, disabled }) => {
+  const [abierto, setAbierto] = useState(false);
+  const [busqueda, setBusqueda] = useState('');
+  const [pagina, setPagina] = useState(0);
+  const [filas, setFilas] = useState([]);
+  const [hayMas, setHayMas] = useState(false);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState('');
+  const [seleccionado, setSeleccionado] = useState(null);
+
+  useEffect(() => {
+    if (!abierto) return;
+    const controller = new AbortController();
+    let vigente = true;
+    setCargando(true);
+    setError('');
+    setFilas([]);
+    setHayMas(false);
+    const timer = setTimeout(async () => {
+      try {
+        const datos = await consultarSociosAhorro(busqueda, pagina, '', controller.signal);
+        if (!vigente) return;
+        setFilas(datos.slice(0, TAMANO_PAGINA_SOCIOS));
+        setHayMas(datos.length > TAMANO_PAGINA_SOCIOS);
+      } catch (_) {
+        if (vigente) setError('No se pudieron cargar los socios. Cierra y abre el listado para reintentar.');
+      } finally {
+        if (vigente) setCargando(false);
+      }
+    }, busqueda.trim() ? 250 : 0);
+    return () => { vigente = false; clearTimeout(timer); controller.abort(); };
+  }, [abierto, busqueda, pagina]);
+
+  useEffect(() => {
+    if (!valor || String(seleccionado?.id_socio) === String(valor)) return;
+    const controller = new AbortController();
+    let vigente = true;
+    consultarSociosAhorro('', 0, String(valor), controller.signal)
+      .then((datos) => { if (vigente && datos[0]) setSeleccionado(datos[0]); })
+      .catch(() => {});
+    return () => { vigente = false; controller.abort(); };
+  }, [valor, seleccionado]);
+
+  const etiqueta = valor
+    ? String(seleccionado?.id_socio) === String(valor) ? etiquetaSocioAhorro(seleccionado) : '#' + valor
+    : 'Seleccione un socio';
+  return (
+    <div className="w-full">
+      <button type="button" aria-label="Seleccionar socio" aria-expanded={abierto} disabled={disabled}
+        onClick={() => {
+          setAbierto(!abierto); setBusqueda(''); setPagina(0); setFilas([]);
+          setHayMas(false); setError(''); setCargando(!abierto);
+        }}
+        className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-200 px-4 py-2 text-left disabled:bg-slate-100">
+        <span className="min-w-0 break-words">{etiqueta}</span><span aria-hidden="true">{abierto ? '▴' : '▾'}</span>
+      </button>
+      {abierto && !disabled && (
+        <div className="mt-2 rounded-lg border bg-white p-3 shadow-sm">
+          <input type="search" autoFocus aria-label="Buscar socio por nombre o número"
+            placeholder="Buscar por nombre, apellidos o ID" maxLength={100} value={busqueda}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+            onChange={(e) => {
+              setBusqueda(e.target.value); setPagina(0); setFilas([]);
+              setHayMas(false); setCargando(true); setError('');
+            }} className="w-full rounded-lg border px-3 py-2 text-sm" />
+          <div className="mt-2 max-h-64 overflow-y-auto" aria-live="polite">
+            {cargando && <p className="p-3 text-sm text-slate-500">Buscando socios...</p>}
+            {error && <p className="p-3 text-sm text-red-700">{error}</p>}
+            {!cargando && !error && !filas.length && <p className="p-3 text-sm text-slate-500">No se encontraron socios.</p>}
+            {!cargando && filas.map((socio) => (
+              <button key={socio.id_socio} type="button"
+                onClick={() => { setSeleccionado(socio); setAbierto(false); onChange(String(socio.id_socio)); }}
+                className={'block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-green-50 ' +
+                  (String(valor) === String(socio.id_socio) ? 'bg-green-50 font-semibold text-green-800' : 'text-slate-800')}>
+                {etiquetaSocioAhorro(socio)}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2 flex items-center justify-between gap-2 border-t pt-2">
+            <button type="button" disabled={pagina === 0 || cargando}
+              onClick={() => { setCargando(true); setFilas([]); setPagina((p) => p - 1); }}
+              className="rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40">Anterior</button>
+            <span className="text-xs text-slate-500">{filas.length ? (pagina * TAMANO_PAGINA_SOCIOS + 1) + '–' +
+              (pagina * TAMANO_PAGINA_SOCIOS + filas.length) : '20 por página'}</span>
+            <button type="button" disabled={!hayMas || cargando}
+              onClick={() => { setCargando(true); setFilas([]); setPagina((p) => p + 1); }}
+              className="rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40">Siguiente</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// El valor interno es un decimal sin símbolos. La parte entera se escribe en
+// pesos (5 -> $5.00, 50 -> $50.00); los centavos se editan después del punto.
+const formatearMontoCaptura = (valor) => {
+  if (valor === '' || valor == null) return '';
+  const texto = String(valor);
+  if (!/^-?\d+(?:\.\d{0,2})?$/.test(texto)) return '';
+  const [entero, decimal = ''] = texto.split('.');
+  return (entero.startsWith('-') ? '-$' : '$') +
+    entero.replace(/^-/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + decimal.padEnd(2, '0');
+};
+
+const interpretarMontoCaptura = (entrada, cursor) => {
+  const texto = entrada.replace(/[$,\s]/g, '');
+  if (!texto) return { valor: '', cursor: 0 };
+  if (!/^\d*\.?\d*$/.test(texto)) return null;
+  const [entero, decimales = ''] = texto.split('.');
+  if (!entero && !/[1-9]/.test(decimales)) {
+    return { valor: '', cursor: 0 };
+  }
+  const pesos = (entero || '0').replace(/^0+(?=\d)/, '');
+  // Límite de seguridad de representación numérica exacta en centavos.
+  if (pesos.length > 13) return null;
+  const valor = pesos + '.' + decimales.slice(0, 2).padEnd(2, '0');
+  const formato = formatearMontoCaptura(valor);
+  const puntoEntrada = entrada.indexOf('.');
+  const puntoFormato = formato.indexOf('.');
+  if (puntoEntrada !== -1 && cursor > puntoEntrada) {
+    const nCentavos = entrada.slice(puntoEntrada + 1, cursor).replace(/\D/g, '').length;
+    return { valor, cursor: puntoFormato + 1 + Math.min(2, nCentavos) };
+  }
+  const digitosDerecha = entrada.slice(cursor, puntoEntrada === -1 ? undefined : puntoEntrada).replace(/\D/g, '').length;
+  let posicion = puntoFormato;
+  let pendientes = digitosDerecha;
+  while (pendientes > 0 && posicion > 1) {
+    posicion--;
+    if (/\d/.test(formato[posicion])) pendientes--;
+  }
+  return { valor, cursor: posicion };
+};
+
+const CampoMontoAhorro = ({ name, valor, onChange, required, disabled }) => {
+  const inputRef = useRef(null);
+  const caretRef = useRef(null);
+  const display = formatearMontoCaptura(valor);
+  useLayoutEffect(() => {
+    if (caretRef.current != null && inputRef.current === document.activeElement) {
+      inputRef.current.setSelectionRange(caretRef.current, caretRef.current);
+    }
+    caretRef.current = null;
+  });
+  const actualizar = (resultado) => {
+    if (!resultado) {
+      if (inputRef.current) inputRef.current.value = display;
+      return;
+    }
+    caretRef.current = resultado.cursor;
+    onChange(resultado.valor);
+    // También reposicionar cuando el valor no cambió (por ejemplo, borrar una coma).
+    if (resultado.valor === String(valor ?? '') && inputRef.current) {
+      inputRef.current.value = display;
+      inputRef.current.setSelectionRange(resultado.cursor, resultado.cursor);
+    }
+  };
+  return (
+    <input ref={inputRef} type="text" inputMode="decimal" name={name} value={display}
+      autoComplete="off" required={required} disabled={disabled}
+      placeholder="$0.00"
+      onFocus={(e) => {
+        const el = e.currentTarget;
+        const punto = display.indexOf('.');
+        if (punto >= 0 && el.selectionStart === display.length && el.selectionEnd === display.length) {
+          el.setSelectionRange(punto, punto);
+        }
+      }}
+      onKeyDown={(e) => {
+        const el = e.currentTarget;
+        if (e.key === '.' && display && el.selectionStart === el.selectionEnd) {
+          e.preventDefault();
+          const punto = display.indexOf('.') + 1;
+          el.setSelectionRange(punto, punto + 2);
+        } else if (e.key === 'Backspace' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart - 1] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart - 1, el.selectionStart - 1);
+        } else if (e.key === 'Delete' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart + 1, el.selectionStart + 1);
+        }
+      }}
+      onChange={(e) => {
+        const entrada = e.target.value;
+        const cursor = e.target.selectionStart ?? entrada.length;
+        // Teclados móviles pueden insertar el punto antes del que ya muestra la máscara.
+        if (entrada.split('.').length === 3 && display.includes('.')) {
+          const nuevoPunto = display.indexOf('.') + 1;
+          e.target.value = display;
+          e.target.setSelectionRange(nuevoPunto, nuevoPunto + 2);
+          return;
+        }
+        actualizar(interpretarMontoCaptura(entrada, cursor));
+      }}
+      onPaste={(e) => {
+        const texto = e.clipboardData.getData('text').trim();
+        const a = e.currentTarget.selectionStart ?? 0;
+        const b = e.currentTarget.selectionEnd ?? a;
+        if (!/^(?:\$\s*)?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(texto)) {
+          e.preventDefault();
+          return;
+        }
+        // Un importe completo pegado sustituye los ceros/formato previos.
+        if (texto.includes('$') || texto.includes('.') || texto.includes(',') || a === 0 && b === display.length || !display) {
+          e.preventDefault();
+          const resultado = interpretarMontoCaptura(texto, texto.length);
+          if (resultado) {
+            const formatted = formatearMontoCaptura(resultado.valor);
+            actualizar({ ...resultado, cursor: formatted.indexOf('.') < 0 ? 0 : formatted.indexOf('.') });
+          }
+        }
+      }}
+      className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums"
+    />
+  );
+};
+
+// Renovación anual: la fecha de alta cubre el primer año y cada periodo pagado
+// desplaza el vencimiento un año. Trabajar con fechas de calendario evita el
+// desfase de un día por zona horaria.
+const fechaDiaAfiliacion = (valor) => {
+  const m = String(valor || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T| )/);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.toISOString().slice(0, 10) === m[1] + '-' + m[2] + '-' + m[3] ? d : null;
+};
+const diaISOAfiliacion = (d) => d.toISOString().slice(0, 10);
+const moverMesesAfiliacion = (d, meses) => {
+  const destino = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + meses, 1));
+  const ultimoDia = new Date(Date.UTC(destino.getUTCFullYear(), destino.getUTCMonth() + 1, 0)).getUTCDate();
+  destino.setUTCDate(Math.min(d.getUTCDate(), ultimoDia));
+  return destino;
+};
+const diferenciaDiasAfiliacion = (a, b) => Math.round((a - b) / 86400000);
+const calcularVigenciaAfiliacion = (socio, pagos, hoyISO) => {
+  const alta = fechaDiaAfiliacion(socio.miembro_desde);
+  const hoy = fechaDiaAfiliacion(hoyISO);
+  if (!alta || !hoy || alta > hoy) throw new Error('El socio no tiene una fecha de afiliación válida.');
+  const primerAnio = alta.getUTCFullYear() + 1;
+  const aniversario = (anio) => moverMesesAfiliacion(alta, (anio - alta.getUTCFullYear()) * 12);
+  const pagados = new Set();
+  for (const pago of pagos) {
+    if (String(pago.id_socio) !== String(socio.id_socio)) continue;
+    const estatus = String(pago.estatus || '').trim().toUpperCase();
+    const confirmado = estatus === 'AFILIACION PAGADA';
+    const historico = !pago.periodo_renovacion && !estatus && pago.afiliacion_papeleria === true && Number(pago.monto_afiliacion_papeleria) > 0;
+    if (!confirmado && !historico) continue;
+    const periodo = fechaDiaAfiliacion(pago.periodo_renovacion);
+    if (periodo) {
+      // El módulo histórico podía convertir una fecha SQL a la víspera por zona horaria.
+      const anioCercano = [periodo.getUTCFullYear() - 1, periodo.getUTCFullYear(), periodo.getUTCFullYear() + 1]
+        .find((anio) => anio >= primerAnio && Math.abs(diferenciaDiasAfiliacion(periodo, aniversario(anio))) <= 1);
+      if (anioCercano !== undefined) pagados.add(anioCercano);
+    } else if (!pago.periodo_renovacion) {
+      // En registros antiguos sin periodo sólo asociar el pago a un aniversario
+      // si su fecha cae en la ventana de renovación, no a la afiliación inicial.
+      const fechaPago = fechaDiaAfiliacion(pago.fecha_hora);
+      if (!fechaPago) continue;
+      const anio = [fechaPago.getUTCFullYear() - 1, fechaPago.getUTCFullYear(), fechaPago.getUTCFullYear() + 1]
+        .find((a) => {
+          if (a < primerAnio) return false;
+          const vencimiento = aniversario(a);
+          return fechaPago >= moverMesesAfiliacion(vencimiento, -2) && diferenciaDiasAfiliacion(fechaPago, vencimiento) <= 15;
+        });
+      if (anio !== undefined) pagados.add(anio);
+    }
+  }
+  const ultimoPagado = Math.max(primerAnio - 1, ...pagados);
+  const vencimiento = aniversario(ultimoPagado + 1);
+  const apertura = moverMesesAfiliacion(vencimiento, -2);
+  const dias = diferenciaDiasAfiliacion(vencimiento, hoy);
+  return { socioId: String(socio.id_socio), periodo: diaISOAfiliacion(vencimiento),
+    apertura: diaISOAfiliacion(apertura), dias, disponible: hoy >= apertura };
+};
+const consultarVigenciaAfiliacion = async (socioId, signal) => {
+  const filtroSocio = { id_socio: 'eq.' + socioId };
+  const socios = new URLSearchParams({ ...filtroSocio, select: 'id_socio,miembro_desde', limit: '1' });
+  const pagos = new URLSearchParams({ ...filtroSocio,
+    select: 'id_socio,periodo_renovacion,estatus,fecha_hora,afiliacion_papeleria,monto_afiliacion_papeleria' });
+  const opciones = { headers: { apikey: SUPABASE_ANON_KEY }, signal, cache: 'no-store' };
+  const [rSocio, rPagos] = await Promise.all([
+    fetch(SUPABASE_URL + '/rest/v1/socios?' + socios, opciones),
+    fetch(SUPABASE_URL + '/rest/v1/pago_afiliaciones?' + pagos, opciones),
+  ]);
+  if (!rSocio.ok || !rPagos.ok) throw new Error('No fue posible consultar la vigencia de afiliación.');
+  const [filas, historial] = await Promise.all([rSocio.json(), rPagos.json()]);
+  if (!Array.isArray(filas) || !filas.length || !Array.isArray(historial)) throw new Error('No fue posible consultar la vigencia de afiliación.');
+  return calcularVigenciaAfiliacion(filas[0], historial, obtenerFechaLocal());
+};
+
+const textoVigenciaAfiliacion = (vigencia) => {
+  if (vigencia.dias > 0) return 'Faltan ' + vigencia.dias + (vigencia.dias === 1 ? ' día' : ' días') + ' para renovar la afiliación.';
+  if (vigencia.dias === 0) return 'La afiliación vence hoy.';
+  return 'La afiliación está vencida desde hace ' + Math.abs(vigencia.dias) + (vigencia.dias === -1 ? ' día.' : ' días.');
+};
+const formatoFechaAfiliacion = (iso) => iso.split('-').reverse().join('/');
 
 const AhorrosModule = ({ idSocio: propIdSocio }) => {
   const [ahorrosList, setAhorrosList] = useState([]);
@@ -22,6 +363,11 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
   afiliacion_papeleria_monto: '',
   fecha: obtenerFechaLocal()
 });
+  const [vigenciaAfiliacion, setVigenciaAfiliacion] = useState(null);
+  const [cargandoVigencia, setCargandoVigencia] = useState(false);
+  const [errorVigencia, setErrorVigencia] = useState('');
+  const [pagarAfiliacion, setPagarAfiliacion] = useState(false);
+  const guardandoRegistroRef = useRef(false);
   const [toastMessage, setToastMessage] = useState('');
   const [totalSociosConAhorro, setTotalSociosConAhorro] = useState(0);
   const [totalAhorroAcumulado, setTotalAhorroAcumulado] = useState(0);
@@ -69,6 +415,48 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
       });
     setFilteredAhorrosBySocio(filtered);
   }, [searchTerm, sociosList, ahorrosList]);
+
+  // Consultar la afiliación sólo del socio elegido. Cancelar la consulta al cambiarlo.
+  useEffect(() => {
+    if (!showAddAhorroModal || !newAhorro.id_socio) {
+      setVigenciaAfiliacion(null);
+      setCargandoVigencia(false);
+      setErrorVigencia('');
+      return;
+    }
+    let vigente = true;
+    const controller = new AbortController();
+    setVigenciaAfiliacion(null);
+    setCargandoVigencia(true);
+    setErrorVigencia('');
+    consultarVigenciaAfiliacion(newAhorro.id_socio, controller.signal)
+      .then((datos) => { if (vigente) setVigenciaAfiliacion(datos); })
+      .catch((err) => { if (vigente) setErrorVigencia(err.message || 'No se pudo consultar la afiliación.'); })
+      .finally(() => { if (vigente) setCargandoVigencia(false); });
+    return () => { vigente = false; controller.abort(); };
+  }, [showAddAhorroModal, newAhorro.id_socio]);
+
+  const vigenciaActual = vigenciaAfiliacion?.socioId === String(newAhorro.id_socio) ? vigenciaAfiliacion : null;
+
+  const seleccionarSocioAhorro = (id_socio) => {
+    if (id_socio === String(newAhorro.id_socio)) return;
+    setVigenciaAfiliacion(null);
+    setCargandoVigencia(true);
+    setErrorVigencia('');
+    setPagarAfiliacion(false);
+    setNewAhorro(prev => ({ ...prev, id_socio, afiliacion_papeleria_monto: '' }));
+  };
+
+  const cambiarPagoAfiliacion = (pagar) => {
+    setPagarAfiliacion(pagar);
+    if (!pagar) setNewAhorro(prev => ({ ...prev, afiliacion_papeleria_monto: '' }));
+  };
+
+  const abrirRegistroAhorro = () => {
+    setPagarAfiliacion(false);
+    setNewAhorro(prev => ({ ...prev, afiliacion_papeleria_monto: '' }));
+    setShowAddAhorroModal(true);
+  };
 
   const fetchGlobalAhorroStats = async () => {
     try {
@@ -189,6 +577,7 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
 
   const handleRegisterAhorro = async (e) => {
     e.preventDefault();
+    if (guardandoRegistroRef.current) return;
     setLoading(true);
     setError(null);
     setToastMessage('');
@@ -206,6 +595,13 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
       return;
     }
 
+    const parsedAfiliacionMonto = Number(afiliacion_papeleria_monto);
+    if (pagarAfiliacion && (!vigenciaActual?.disponible || !Number.isFinite(parsedAfiliacionMonto) || parsedAfiliacionMonto <= 0)) {
+      setError('Verifica la vigencia e ingresa un monto válido para la renovación de afiliación.');
+      setLoading(false);
+      return;
+    }
+    guardandoRegistroRef.current = true;
     const fecha = newAhorro.fecha || obtenerFechaLocal();
 
 const ahora = new Date();
@@ -219,6 +615,18 @@ const horaLocal =
 const fecha_hora = `${fecha}T${horaLocal}-06:00`;
 
     try {
+      let periodoAfiliacion = null;
+      if (pagarAfiliacion) {
+        // Reconsultar antes de guardar: otro administrador pudo renovar desde
+        // el módulo de Multas y Renovaciones mientras este formulario estaba abierto.
+        const vigente = await consultarVigenciaAfiliacion(id_socio);
+        setVigenciaAfiliacion(vigente);
+        if (!vigente.disponible || vigente.periodo !== vigenciaActual.periodo) {
+          cambiarPagoAfiliacion(false);
+          throw new Error('La vigencia de afiliación cambió. Revísala y vuelve a guardar el ahorro.');
+        }
+        periodoAfiliacion = vigente.periodo;
+      }
       const ahorroData = {
         id_socio: id_socio,
         ahorro_aportado: parseFloat(ahorro_aportado),
@@ -271,34 +679,42 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
         }
       }
 
-      const parsedAfiliacionMonto = parseFloat(afiliacion_papeleria_monto);
-      if (!isNaN(parsedAfiliacionMonto) && parsedAfiliacionMonto > 0) {
+      if (pagarAfiliacion && periodoAfiliacion) {
         const afiliacionData = {
           id_socio: id_socio,
           monto_afiliacion_papeleria: parsedAfiliacionMonto,
           afiliacion_papeleria: true,
-          fecha_hora: fecha_hora
+          fecha_hora: fecha_hora,
+          periodo_renovacion: periodoAfiliacion,
+          estatus: 'AFILIACION PAGADA'
         };
-        const afiliacionResponse = await fetch(`${SUPABASE_URL}/rest/v1/pago_afiliaciones`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-            Prefer: 'return=representation'
-          },
-          body: JSON.stringify(afiliacionData)
-        });
-        if (!afiliacionResponse.ok) {
-          const errorData = await afiliacionResponse.json();
-          console.error("Error al registrar afiliación:", errorData);
-        } else {
-          console.log("Afiliación registrada exitosamente:", afiliacionData);
-          alert("Afiliación registrada exitosamente (solo para prueba)");
+        try {
+          const afiliacionResponse = await fetch(`${SUPABASE_URL}/rest/v1/pago_afiliaciones`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+              Prefer: 'return=representation'
+            },
+            body: JSON.stringify(afiliacionData)
+          });
+          if (!afiliacionResponse.ok) {
+            const detalle = await afiliacionResponse.text();
+            console.error("Error al registrar afiliación:", detalle);
+            alert(afiliacionResponse.status === 409
+              ? 'El ahorro se guardó, pero la afiliación no se registró porque el periodo ya está pagado.'
+              : 'El ahorro se guardó, pero no se pudo registrar la afiliación. Verifica el historial antes de intentar pagarla de nuevo.');
+          } else {
+            alert('Afiliación registrada exitosamente.');
+          }
+        } catch (_) {
+          alert('El ahorro se guardó, pero no se pudo confirmar la afiliación. Verifica el historial antes de intentar pagarla de nuevo.');
         }
       }
 
       setToastMessage('Ahorro registrado exitosamente');
+      setPagarAfiliacion(false);
       setShowAddAhorroModal(false);
      setNewAhorro({
   id_socio: '',
@@ -317,6 +733,7 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
     } catch (err) {
       setError(err.message);
     } finally {
+      guardandoRegistroRef.current = false;
       setLoading(false);
       setTimeout(() => setToastMessage(''), 3000);
     }
@@ -492,7 +909,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
         {currentUserRole === 'admin' && (
           <div className="flex space-x-4">
             <button
-              onClick={() => setShowAddAhorroModal(true)}
+              onClick={abrirRegistroAhorro}
             className="w-full md:w-auto px-4 py-2 bg-green-600 text-white rounded-xl hover:bg-green-700 transition-colors font-medium"
             >
               Registrar nuevo ahorro
@@ -711,34 +1128,16 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
       <form onSubmit={handleRegisterAhorro} className="space-y-4">
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1">Seleccionar Socio</label>
-          <select
-            name="id_socio"
-            value={newAhorro.id_socio}
-            onChange={handleAddInputChange}
-            className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            required
-          >
-            <option value="">Seleccione un socio</option>
-            {sociosList.map(socio => (
-              <option key={socio.id_socio} value={socio.id_socio}>
-                {socio.nombre} {socio.apellido_paterno} {socio.apellido_materno}
-              </option>
-            ))}
-          </select>
+          <SelectorSocioAhorro valor={newAhorro.id_socio} onChange={seleccionarSocioAhorro}
+            disabled={loading} />
         </div>
 
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1">Ahorro Aportado</label>
-          <input
-            type="number"
-            name="ahorro_aportado"
-            value={newAhorro.ahorro_aportado}
-            onChange={handleAddInputChange}
-            placeholder="Ej: 100.00"
-            step="0.01"
-            min="0.01"
-            className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            required
+          <CampoMontoAhorro
+            name="ahorro_aportado" valor={newAhorro.ahorro_aportado}
+            onChange={(valor) => setNewAhorro(prev => ({ ...prev, ahorro_aportado: valor }))}
+            required disabled={loading}
           />
         </div>
 
@@ -772,38 +1171,55 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
 
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1">Multa por Hoja (monto)</label>
-          <input
-            type="number"
-            name="multa_hoja_monto"
-            value={newAhorro.multa_hoja_monto}
-            onChange={handleAddInputChange}
-            placeholder="Ej: 5.00"
-            step="0.01"
-            min="0"
-            className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+          <CampoMontoAhorro
+            name="multa_hoja_monto" valor={newAhorro.multa_hoja_monto}
+            onChange={(valor) => setNewAhorro(prev => ({ ...prev, multa_hoja_monto: valor }))}
+            disabled={loading}
           />
         </div>
 
-        <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1">Afiliación Papelería (monto)</label>
-          <input
-            type="number"
-            name="afiliacion_papeleria_monto"
-            value={newAhorro.afiliacion_papeleria_monto}
-            onChange={handleAddInputChange}
-            placeholder="Ej: 15.00"
-            step="0.01"
-            min="0"
-            className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-        </div>
+        {newAhorro.id_socio && cargandoVigencia && (
+          <p role="status" className="text-sm text-slate-500">Consultando vigencia de afiliación...</p>
+        )}
+        {newAhorro.id_socio && errorVigencia && (
+          <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+            {errorVigencia} Puedes registrar el ahorro sin cobrar afiliación.
+          </p>
+        )}
+        {vigenciaActual && (
+          <div className={'rounded-lg border p-3 text-sm space-y-2 ' +
+            (vigenciaActual.disponible ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-green-200 bg-green-50 text-green-800')}>
+            <p className="font-semibold">{textoVigenciaAfiliacion(vigenciaActual)}</p>
+            <p>Vencimiento: {formatoFechaAfiliacion(vigenciaActual.periodo)}</p>
+            {!vigenciaActual.disponible && <p>El pago se habilita el {formatoFechaAfiliacion(vigenciaActual.apertura)}.</p>}
+            {vigenciaActual.disponible && (
+              <>
+                <label className="flex items-center gap-2 font-medium">
+                  <input type="checkbox" checked={pagarAfiliacion} disabled={loading}
+                    onChange={(e) => cambiarPagoAfiliacion(e.target.checked)} />
+                  Pagar renovación con este ahorro (opcional)
+                </label>
+                {pagarAfiliacion && (
+                  <div>
+                    <label htmlFor="monto-afiliacion-ahorro" className="block text-sm font-medium text-slate-700 mb-1">Afiliación Papelería (monto)</label>
+                    <input type="number" id="monto-afiliacion-ahorro" name="afiliacion_papeleria_monto"
+                      value={newAhorro.afiliacion_papeleria_monto} onChange={handleAddInputChange}
+                      placeholder="Ej: 15.00" step="0.01" min="0.01" required disabled={loading}
+                      className="w-full px-4 py-2 border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
 
         <div className="flex justify-end space-x-4 mt-6">
           <button
             type="button"
-            onClick={() => setShowAddAhorroModal(false)}
+            onClick={() => { cambiarPagoAfiliacion(false); setShowAddAhorroModal(false); }}
+            disabled={loading}
             className="px-5 py-2 bg-slate-200 text-slate-800 rounded-xl hover:bg-slate-300 transition-colors font-medium"
           >
             Cancelar
@@ -883,16 +1299,10 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
               </div>
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Ahorro Aportado</label>
-                <input
-                  type="number"
-                  name="ahorro_aportado"
-                  value={editingAhorro.ahorro_aportado}
-                  onChange={handleEditInputChange}
-                  placeholder="Ej: 100.00"
-                  step="0.01"
-                  min="0.01"
-                  className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  required
+                <CampoMontoAhorro
+                  name="ahorro_aportado" valor={editingAhorro.ahorro_aportado}
+                  onChange={(valor) => setEditingAhorro(prev => ({ ...prev, ahorro_aportado: valor }))}
+                  required disabled={loading}
                 />
               </div>
             <div>
