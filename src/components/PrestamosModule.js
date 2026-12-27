@@ -1,7 +1,7 @@
 import { ProtectedImage, ProtectedFrame } from './ProtectedAsset';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/PrestamosModule.js
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { convertirFechaHoraLocal } from '../utils/dateFormatter';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
@@ -425,6 +425,133 @@ const SelectorSocioNuevoPrestamo = ({ valor, onChange, disabled, socioFijo }) =>
         </div>
       )}
     </div>
+  );
+};
+
+// Máscara de moneda de Ahorros: importe interno sin símbolos ni comas.
+const formatearMontoCaptura = (valor) => {
+  if (valor === '' || valor == null) return '';
+  let texto = String(valor);
+  if (/^-?\d+\.\d{3,}$/.test(texto)) {
+    const numero = Number(texto);
+    if (!Number.isFinite(numero)) return '';
+    texto = numero.toFixed(2);
+  }
+  if (!/^-?\d+(?:\.\d{0,2})?$/.test(texto)) return '';
+  const [entero, decimal = ''] = texto.split('.');
+  return (entero.startsWith('-') ? '-$' : '$') +
+    entero.replace(/^-/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + decimal.padEnd(2, '0');
+};
+
+const interpretarMontoCaptura = (entrada, cursor) => {
+  const texto = entrada.replace(/[$,\s]/g, '');
+  if (!texto) return { valor: '', cursor: 0 };
+  if (!/^\d*\.?\d*$/.test(texto)) return null;
+  const [entero, decimales = ''] = texto.split('.');
+  if (!entero && !/[1-9]/.test(decimales)) {
+    return { valor: '', cursor: 0 };
+  }
+  const pesos = (entero || '0').replace(/^0+(?=\d)/, '');
+  // Límite de seguridad de representación numérica exacta en centavos.
+  if (pesos.length > 13) return null;
+  const valor = pesos + '.' + decimales.slice(0, 2).padEnd(2, '0');
+  const formato = formatearMontoCaptura(valor);
+  const puntoEntrada = entrada.indexOf('.');
+  const puntoFormato = formato.indexOf('.');
+  if (puntoEntrada !== -1 && cursor > puntoEntrada) {
+    const nCentavos = entrada.slice(puntoEntrada + 1, cursor).replace(/\D/g, '').length;
+    return { valor, cursor: puntoFormato + 1 + Math.min(2, nCentavos) };
+  }
+  const digitosDerecha = entrada.slice(cursor, puntoEntrada === -1 ? undefined : puntoEntrada).replace(/\D/g, '').length;
+  let posicion = puntoFormato;
+  let pendientes = digitosDerecha;
+  while (pendientes > 0 && posicion > 1) {
+    posicion--;
+    if (/\d/.test(formato[posicion])) pendientes--;
+  }
+  return { valor, cursor: posicion };
+};
+
+const CampoMontoPrestamo = ({ valor, onChange, className, placeholder = "$0.00" }) => {
+  const inputRef = useRef(null);
+  const caretRef = useRef(null);
+  const display = formatearMontoCaptura(valor);
+  useLayoutEffect(() => {
+    if (caretRef.current != null && inputRef.current === document.activeElement) {
+      inputRef.current.setSelectionRange(caretRef.current, caretRef.current);
+    }
+    caretRef.current = null;
+  });
+  const actualizar = (resultado) => {
+    if (!resultado) {
+      if (inputRef.current) inputRef.current.value = display;
+      return;
+    }
+    caretRef.current = resultado.cursor;
+    onChange(resultado.valor);
+    // También reposicionar cuando el valor no cambió (por ejemplo, borrar una coma).
+    if (resultado.valor === String(valor ?? '') && inputRef.current) {
+      inputRef.current.value = display;
+      inputRef.current.setSelectionRange(resultado.cursor, resultado.cursor);
+    }
+  };
+  return (
+    <input ref={inputRef} type="text" inputMode="decimal" value={display}
+      autoComplete="off"
+      placeholder={placeholder}
+      onFocus={(e) => {
+        const el = e.currentTarget;
+        const punto = display.indexOf('.');
+        if (punto >= 0 && el.selectionStart === display.length && el.selectionEnd === display.length) {
+          el.setSelectionRange(punto, punto);
+        }
+      }}
+      onKeyDown={(e) => {
+        const el = e.currentTarget;
+        if (e.key === '.' && display && el.selectionStart === el.selectionEnd) {
+          e.preventDefault();
+          const punto = display.indexOf('.') + 1;
+          el.setSelectionRange(punto, punto + 2);
+        } else if (e.key === 'Backspace' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart - 1] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart - 1, el.selectionStart - 1);
+        } else if (e.key === 'Delete' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart + 1, el.selectionStart + 1);
+        }
+      }}
+      onChange={(e) => {
+        const entrada = e.target.value;
+        const cursor = e.target.selectionStart ?? entrada.length;
+        // Teclados móviles pueden insertar el punto antes del que ya muestra la máscara.
+        if (entrada.split('.').length === 3 && display.includes('.')) {
+          const nuevoPunto = display.indexOf('.') + 1;
+          e.target.value = display;
+          e.target.setSelectionRange(nuevoPunto, nuevoPunto + 2);
+          return;
+        }
+        actualizar(interpretarMontoCaptura(entrada, cursor));
+      }}
+      onPaste={(e) => {
+        const texto = e.clipboardData.getData('text').trim();
+        const a = e.currentTarget.selectionStart ?? 0;
+        const b = e.currentTarget.selectionEnd ?? a;
+        if (!/^(?:\$\s*)?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(texto)) {
+          e.preventDefault();
+          return;
+        }
+        // Un importe completo pegado sustituye los ceros/formato previos.
+        if (texto.includes('$') || texto.includes('.') || texto.includes(',') || a === 0 && b === display.length || !display) {
+          e.preventDefault();
+          const resultado = interpretarMontoCaptura(texto, texto.length);
+          if (resultado) {
+            const formatted = formatearMontoCaptura(resultado.valor);
+            actualizar({ ...resultado, cursor: formatted.indexOf('.') < 0 ? 0 : formatted.indexOf('.') });
+          }
+        }
+      }}
+      className={className + ' tabular-nums'}
+    />
   );
 };
 
@@ -6050,15 +6177,12 @@ const fechaShow =
               Monto a pagar
             </label>
 
-            <input
-              type="number"
-              min="0"
-              step="0.01"
+            <CampoMontoPrestamo
               className="w-full px-3 py-2 border rounded-lg"
-              value={montoPagoPrestamo}
-              onChange={(e) =>
+              valor={montoPagoPrestamo}
+              onChange={(valor) =>
                 setMontoPagoPrestamo(
-                  e.target.value
+                  valor
                 )
               }
             />
@@ -6170,16 +6294,13 @@ const fechaShow =
             </div>
 
             {multaHojaPrestamo === 'si' && (
-              <input
-                type="number"
-                min="0"
-                step="0.01"
+              <CampoMontoPrestamo
                 className="w-full mt-3 px-3 py-2 border rounded-lg"
                 placeholder="Monto de la multa"
-                value={montoMultaPrestamo}
-                onChange={(e) =>
+                valor={montoMultaPrestamo}
+                onChange={(valor) =>
                   setMontoMultaPrestamo(
-                    e.target.value
+                    valor
                   )
                 }
               />
@@ -6665,23 +6786,16 @@ const fechaShow =
       </p>
 
       <div className="relative">
-        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-600">
-          $
-        </span>
-
-        <input
-          type="number"
-          min="0"
-          step="0.01"
-          value={newPrestamo.empleado_ingreso_mensual_neto}
-          onChange={(e) =>
+        <CampoMontoPrestamo
+          valor={newPrestamo.empleado_ingreso_mensual_neto}
+          onChange={(valor) =>
             setNewPrestamo((p) => ({
               ...p,
-              empleado_ingreso_mensual_neto: e.target.value,
+              empleado_ingreso_mensual_neto: valor,
             }))
           }
-          className="w-full pl-8 pr-3 py-2 border rounded-lg"
-          placeholder="0.00"
+          className="w-full px-3 py-2 border rounded-lg"
+          placeholder="$0.00"
         />
       </div>
     </div>
@@ -7069,23 +7183,16 @@ const fechaShow =
       </label>
 
       <div className="relative">
-        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-600">
-          $
-        </span>
-
-        <input
-          type="number"
-          min="0"
-          step="0.01"
-          value={newPrestamo.negocio_utilidad_aproximada}
-          onChange={(e) =>
+        <CampoMontoPrestamo
+          valor={newPrestamo.negocio_utilidad_aproximada}
+          onChange={(valor) =>
             setNewPrestamo((p) => ({
               ...p,
-              negocio_utilidad_aproximada: e.target.value,
+              negocio_utilidad_aproximada: valor,
             }))
           }
-          className="w-full pl-8 pr-3 py-2 border rounded-lg"
-          placeholder="0.00"
+          className="w-full px-3 py-2 border rounded-lg"
+          placeholder="$0.00"
         />
       </div>
     </div>
@@ -7133,22 +7240,15 @@ const fechaShow =
     </select>
 
     <div className="relative">
-      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-600">
-        $
-      </span>
-
-      <input
-        type="number"
-        min="0"
-        step="0.01"
-        value={evaluacionCrediticia.capacidad_pago_monto}
-        onChange={(e) =>
+      <CampoMontoPrestamo
+        valor={evaluacionCrediticia.capacidad_pago_monto}
+        onChange={(valor) =>
           setEvaluacionCrediticia((p) => ({
             ...p,
-            capacidad_pago_monto: e.target.value,
+            capacidad_pago_monto: valor,
           }))
         }
-        className="w-full pl-8 pr-3 py-2 border rounded-lg"
+        className="w-full px-3 py-2 border rounded-lg"
         placeholder="Monto máximo"
       />
     </div>
@@ -8055,23 +8155,16 @@ const fechaShow =
           </label>
 
           <div className="relative">
-            <span className="absolute left-3 top-2 text-slate-500">
-              $
-            </span>
-
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="0.00"
-              value={garantiasPrestamo.propiedad_valor_estimado}
-              onChange={(e) =>
+            <CampoMontoPrestamo
+              placeholder="$0.00"
+              valor={garantiasPrestamo.propiedad_valor_estimado}
+              onChange={(valor) =>
                 setGarantiasPrestamo((p) => ({
                   ...p,
-                  propiedad_valor_estimado: e.target.value,
+                  propiedad_valor_estimado: valor,
                 }))
               }
-              className="w-full pl-7 pr-3 py-2 border rounded-lg"
+              className="w-full px-3 py-2 border rounded-lg"
             />
           </div>
         </div>
@@ -8344,23 +8437,16 @@ const fechaShow =
           />
 
           <div className="relative">
-            <span className="absolute left-3 top-2 text-slate-500">
-              $
-            </span>
-
-            <input
-              type="number"
-              min="0"
-              step="0.01"
+            <CampoMontoPrestamo
               placeholder="Valor estimado"
-              value={garantiasPrestamo.vehiculo_valor_estimado}
-              onChange={(e) =>
+              valor={garantiasPrestamo.vehiculo_valor_estimado}
+              onChange={(valor) =>
                 setGarantiasPrestamo((p) => ({
                   ...p,
-                  vehiculo_valor_estimado: e.target.value,
+                  vehiculo_valor_estimado: valor,
                 }))
               }
-              className="w-full pl-7 pr-3 py-2 border rounded-lg"
+              className="w-full px-3 py-2 border rounded-lg"
             />
           </div>
 
@@ -8639,23 +8725,16 @@ const fechaShow =
           </label>
 
           <div className="relative">
-            <span className="absolute left-3 top-2 text-slate-500">
-              $
-            </span>
-
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="0.00"
-              value={garantiasPrestamo.otro_valor_estimado}
-              onChange={(e) =>
+            <CampoMontoPrestamo
+              placeholder="$0.00"
+              valor={garantiasPrestamo.otro_valor_estimado}
+              onChange={(valor) =>
                 setGarantiasPrestamo((p) => ({
                   ...p,
-                  otro_valor_estimado: e.target.value,
+                  otro_valor_estimado: valor,
                 }))
               }
-              className="w-full pl-7 pr-3 py-2 border rounded-lg"
+              className="w-full px-3 py-2 border rounded-lg"
             />
           </div>
         </div>
@@ -8671,13 +8750,10 @@ const fechaShow =
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm text-slate-700 mb-1">Monto solicitado</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
+                  <CampoMontoPrestamo
                     className="w-full px-3 py-2 border rounded-lg"
-                    value={newPrestamo.monto_solicitado}
-                    onChange={(e) => setNewPrestamo((p) => ({ ...p, monto_solicitado: e.target.value }))}
+                    valor={newPrestamo.monto_solicitado}
+                    onChange={(valor) => setNewPrestamo((p) => ({ ...p, monto_solicitado: valor }))}
                   />
                 </div>
                 <div>
@@ -9015,15 +9091,12 @@ const fechaShow =
               Monto solicitado *
             </label>
 
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={corridaEditada.monto_solicitado}
-              onChange={(e) =>
+            <CampoMontoPrestamo
+              valor={corridaEditada.monto_solicitado}
+              onChange={(valor) =>
                 setCorridaEditada((prev) => ({
                   ...prev,
-                  monto_solicitado: e.target.value,
+                  monto_solicitado: valor,
                 }))
               }
               className="w-full border border-slate-300 rounded-xl px-4 py-3"
