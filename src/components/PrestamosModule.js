@@ -1,7 +1,7 @@
 import { ProtectedImage, ProtectedFrame } from './ProtectedAsset';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/PrestamosModule.js
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { convertirFechaHoraLocal } from '../utils/dateFormatter';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
@@ -182,6 +182,252 @@ const SelectorMunicipioPrestamo = ({ estado, valor, onChange, etiqueta = 'Alcald
   );
 };
 
+// ================= DOCUMENTOS HEREDADOS / BUSCADOR DE SOCIOS =================
+const documentoTexto = (valor) => String(valor ?? '').normalize('NFC')
+  .trim().replace(/\s+/g, ' ').toUpperCase();
+
+const camposDomicilioDocumento = [
+  'calle', 'numero', 'edificio', 'colonia', 'estado', 'municipio', 'cp',
+];
+const firmaDomicilioDocumento = (datos, prefijo) => [
+  ...camposDomicilioDocumento.map((campo) => documentoTexto(datos?.[prefijo + campo])),
+  documentoTexto(datos?.[prefijo + 'estado']) === 'EXTRANJERO'
+    ? documentoTexto(datos?.[prefijo + 'pais']) : '',
+];
+const firmaAvalDocumento = (datos) => JSON.stringify([
+  documentoTexto(datos?.nombre), documentoTexto(datos?.celular),
+  ...firmaDomicilioDocumento(datos, 'domicilio_'),
+]);
+const firmaPropiedadDocumento = (datos) => JSON.stringify([
+  documentoTexto(datos?.propiedad_pertenece_a ?? datos?.pertenece_a),
+  documentoTexto(datos?.propiedad_tipo), ...firmaDomicilioDocumento(datos, 'propiedad_'),
+  documentoTexto(datos?.propiedad_documentacion),
+]);
+const firmaVehiculoDocumento = (datos) => JSON.stringify([
+  documentoTexto(datos?.vehiculo_pertenece_a ?? datos?.pertenece_a),
+  documentoTexto(datos?.vehiculo_marca), documentoTexto(datos?.vehiculo_modelo),
+  documentoTexto(datos?.vehiculo_anio), documentoTexto(datos?.vehiculo_documentacion),
+]);
+
+const documentosPreviosVacios = () => ({ socioId: '', firmaAval: null, aval: null, propiedad: null, vehiculo: null });
+const reemplazosDocumentosVacios = () => ({ aval: false, propiedad: false, vehiculo: false });
+
+const documentoHeredable = (registro, tipo, socioId) => {
+  if (!registro || String(registro.id_socio) !== String(socioId)) return null;
+  const ruta = tipo === 'aval' ? registro.identificacion_path : registro.documento_path;
+  // Sólo permitimos rutas relativas del bucket privado que ya usa Préstamos.
+  if (typeof ruta !== 'string' || !/^prestamo_\d+\/.+\.(pdf|jpe?g|png)$/i.test(ruta) ||
+      ruta.split('/').some((segmento) => !segmento || segmento === '..' || segmento === '.')) return null;
+  if (tipo === 'aval' && (!documentoTexto(registro.nombre) || !documentoTexto(registro.celular))) return null;
+  if (tipo !== 'aval' && !['SOLICITANTE', 'AVAL'].includes(registro.pertenece_a)) return null;
+  if (tipo === 'propiedad' && (!registro.propiedad_tipo || !documentoTexto(registro.propiedad_calle))) return null;
+  if (tipo === 'vehiculo' && (!documentoTexto(registro.vehiculo_marca) ||
+      !documentoTexto(registro.vehiculo_modelo) || !registro.vehiculo_anio)) return null;
+  const firma = tipo === 'aval' ? firmaAvalDocumento(registro)
+    : tipo === 'propiedad' ? firmaPropiedadDocumento(registro) : firmaVehiculoDocumento(registro);
+  return { ruta, firma, disponible: false };
+};
+
+const calcularDocumentosReutilizables = (anteriores, reemplazos, socioId, evaluacion, aval, garantias) => {
+  const resultado = { aval: null, propiedad: null, vehiculo: null };
+  if (!socioId || anteriores.socioId !== String(socioId)) return resultado;
+  const mismoAval = evaluacion.cuenta_con_aval && !reemplazos.aval &&
+    anteriores.firmaAval && anteriores.firmaAval === firmaAvalDocumento(aval);
+  const reutilizar = (tipo, activo, firma, propietario) => {
+    const previo = anteriores[tipo];
+    if (!activo || reemplazos[tipo] || !previo?.disponible || previo.firma !== firma) return null;
+    if (propietario === 'AVAL' && !mismoAval) return null;
+    return previo.ruta;
+  };
+  resultado.aval = reutilizar('aval', mismoAval, firmaAvalDocumento(aval));
+  resultado.propiedad = reutilizar('propiedad', evaluacion.tiene_propiedades === 'SI',
+    firmaPropiedadDocumento(garantias), garantias.propiedad_pertenece_a);
+  resultado.vehiculo = reutilizar('vehiculo', evaluacion.tiene_automovil === 'SI',
+    firmaVehiculoDocumento(garantias), garantias.vehiculo_pertenece_a);
+  return resultado;
+};
+
+const EstadoDocumentoHeredado = ({ anterior, ruta, cargando, onVer, onOtro, textoOtro }) => {
+  if (!anterior) return null;
+  if (!ruta) {
+    return (
+      <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800" role="status">
+        {anterior.disponible
+          ? 'Los datos ya no corresponden al documento anterior. Adjunte el documento actualizado.'
+          : 'El archivo anterior no está disponible. Adjunte el documento nuevamente.'}
+      </p>
+    );
+  }
+  return (
+    <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+      <p className="text-sm font-semibold text-emerald-800">Documento del préstamo anterior</p>
+      <p className="mt-1 text-xs text-emerald-700">Se conservará si corresponde a los mismos datos. Puede sustituirlo si es necesario.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" onClick={onVer} disabled={cargando}
+          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
+          {cargando ? 'Abriendo...' : 'Ver documento'}
+        </button>
+        <button type="button" onClick={onOtro}
+          className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800">
+          {textoOtro}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const TAMANO_PAGINA_SOCIOS_PRESTAMO = 20;
+const etiquetaSocioPrestamo = (socio) => '#' + socio.id_socio + ' — ' +
+  [socio.nombre, socio.apellido_paterno, socio.apellido_materno].filter(Boolean).join(' ');
+
+const parametrosSociosPrestamo = (busqueda, pagina = 0, idExacto = '') => {
+  const parametros = new URLSearchParams({
+    select: 'id_socio,nombre,apellido_paterno,apellido_materno',
+    order: 'id_socio.asc',
+    // Una fila adicional sólo indica si existe una siguiente página.
+    limit: String(idExacto ? 1 : TAMANO_PAGINA_SOCIOS_PRESTAMO + 1),
+    offset: String(idExacto ? 0 : pagina * TAMANO_PAGINA_SOCIOS_PRESTAMO),
+  });
+  const texto = String(idExacto || busqueda || '').trim();
+  if (/^#?\s*\d+$/.test(texto)) {
+    parametros.set('id_socio', 'eq.' + texto.replace(/[^\d]/g, ''));
+  } else if (texto) {
+    // Palabras independientes: nombres y apellidos pueden estar en cualquier orden.
+    // La expresión se forma únicamente con caracteres alfanuméricos, no con
+    // operadores introducidos por el usuario.
+    const palabras = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().match(/[a-z0-9]+/g)?.slice(0, 8) || [];
+    const equivalencias = { a: '[aáàäâ]', e: '[eéèëê]', i: '[iíìïî]',
+      o: '[oóòöô]', u: '[uúùüû]', n: '[nñ]' };
+    if (palabras.length) {
+      const condiciones = palabras.map((palabra) => {
+        const patron = Array.from(palabra.slice(0, 40)).map((c) => equivalencias[c] || c).join('');
+        return 'or(' + ['nombre', 'apellido_paterno', 'apellido_materno']
+          .map((columna) => columna + '.imatch.' + patron).join(',') + ')';
+      });
+      parametros.set('and', '(' + condiciones.join(',') + ')');
+    } else {
+      parametros.set('id_socio', 'eq.0');
+    }
+  }
+  return parametros.toString();
+};
+
+const consultarSociosPrestamo = async (busqueda, pagina, idExacto, signal) => {
+  const respuesta = await fetch(
+    SUPABASE_URL + '/rest/v1/socios?' + parametrosSociosPrestamo(busqueda, pagina, idExacto),
+    {
+      headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY },
+      signal,
+    }
+  );
+  if (!respuesta.ok) throw new Error('No se pudieron consultar los socios.');
+  const filas = await respuesta.json();
+  if (!Array.isArray(filas)) throw new Error('Respuesta inválida al consultar los socios.');
+  return filas;
+};
+
+const SelectorSocioNuevoPrestamo = ({ valor, onChange, disabled, socioFijo }) => {
+  const [abierto, setAbierto] = useState(false);
+  const [busqueda, setBusqueda] = useState('');
+  const [pagina, setPagina] = useState(0);
+  const [filas, setFilas] = useState([]);
+  const [hayMas, setHayMas] = useState(false);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState('');
+  const [seleccionado, setSeleccionado] = useState(null);
+
+  useEffect(() => {
+    if (!abierto) return;
+    const controller = new AbortController();
+    let vigente = true;
+    setCargando(true);
+    setError('');
+    setFilas([]);
+    setHayMas(false);
+    const timer = setTimeout(async () => {
+      try {
+        const datos = await consultarSociosPrestamo(busqueda, pagina, '', controller.signal);
+        if (!vigente) return;
+        setFilas(datos.slice(0, TAMANO_PAGINA_SOCIOS_PRESTAMO));
+        setHayMas(datos.length > TAMANO_PAGINA_SOCIOS_PRESTAMO);
+      } catch (_) {
+        if (vigente) setError('No se pudieron cargar los socios. Cierre y abra el listado para reintentar.');
+      } finally {
+        if (vigente) setCargando(false);
+      }
+    }, busqueda.trim() ? 250 : 0);
+    return () => { vigente = false; clearTimeout(timer); controller.abort(); };
+  }, [abierto, busqueda, pagina]);
+
+  useEffect(() => {
+    if (!valor || String(seleccionado?.id_socio) === String(valor)) return;
+    const controller = new AbortController();
+    let vigente = true;
+    consultarSociosPrestamo('', 0, String(valor), controller.signal)
+      .then((datos) => { if (vigente && datos[0]) setSeleccionado(datos[0]); })
+      .catch(() => {});
+    return () => { vigente = false; controller.abort(); };
+  }, [valor, seleccionado]);
+
+  const etiqueta = valor
+    ? String(seleccionado?.id_socio) === String(valor) ? etiquetaSocioPrestamo(seleccionado) : '#' + valor
+    : 'Selecciona un socio…';
+
+  return (
+    <div className="w-full">
+      <button type="button" aria-label="Seleccionar socio" aria-expanded={abierto}
+        disabled={disabled || socioFijo}
+        onClick={() => {
+          setAbierto(!abierto);
+          setBusqueda('');
+          setPagina(0);
+          setFilas([]);
+          setHayMas(false);
+          setError('');
+          setCargando(!abierto);
+        }}
+        className="flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left disabled:bg-slate-100">
+        <span className="min-w-0 break-words">{etiqueta}</span>
+        <span aria-hidden="true">{abierto ? '▴' : '▾'}</span>
+      </button>
+      {abierto && !disabled && !socioFijo && (
+        <div className="mt-2 rounded-lg border bg-white p-3 shadow-sm">
+          <input type="search" autoFocus aria-label="Buscar socio por nombre o número"
+            placeholder="Buscar por nombre, apellidos o número de socio"
+            value={busqueda} maxLength={100}
+            onChange={(e) => {
+              setBusqueda(e.target.value); setPagina(0); setFilas([]);
+              setHayMas(false); setCargando(true); setError('');
+            }}
+            className="w-full rounded-lg border px-3 py-2 text-sm" />
+          <div className="mt-2 max-h-64 overflow-y-auto" aria-live="polite">
+            {cargando && <p className="p-3 text-sm text-slate-500">Buscando socios...</p>}
+            {error && <p className="p-3 text-sm text-red-700">{error}</p>}
+            {!cargando && !error && !filas.length && <p className="p-3 text-sm text-slate-500">No se encontraron socios.</p>}
+            {!cargando && filas.map((socio) => (
+              <button key={socio.id_socio} type="button"
+                onClick={() => { setSeleccionado(socio); setAbierto(false); onChange(String(socio.id_socio)); }}
+                className={'block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-indigo-50 ' +
+                  (String(valor) === String(socio.id_socio) ? 'bg-indigo-50 font-semibold text-indigo-800' : 'text-slate-800')}>
+                {etiquetaSocioPrestamo(socio)}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2 flex items-center justify-between gap-2 border-t pt-2">
+            <button type="button" disabled={pagina === 0 || cargando} onClick={() => { setCargando(true); setFilas([]); setPagina((p) => p - 1); }}
+              className="rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40">Anterior</button>
+            <span className="text-xs text-slate-500">{filas.length ? (pagina * TAMANO_PAGINA_SOCIOS_PRESTAMO + 1) + '–' +
+              (pagina * TAMANO_PAGINA_SOCIOS_PRESTAMO + filas.length) : '20 por página'}</span>
+            <button type="button" disabled={!hayMas || cargando} onClick={() => { setCargando(true); setFilas([]); setPagina((p) => p + 1); }}
+              className="rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40">Siguiente</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const PrestamosModule = ({ idSocio }) => {
   const [prestamosList, setPrestamosList] = useState([]);
   const [sociosList, setSociosList] = useState(null);
@@ -322,11 +568,10 @@ const [cargandoDatosPrevios, setCargandoDatosPrevios] = useState(false);
 
 const [prestamoBaseAnterior, setPrestamoBaseAnterior] = useState(null);
 
-const [documentosAnteriores, setDocumentosAnteriores] = useState({
-  aval: null,
-  propiedad: null,
-  vehiculo: null,
-});
+const [documentosAnteriores, setDocumentosAnteriores] = useState(documentosPreviosVacios);
+const [reemplazosDocumentos, setReemplazosDocumentos] = useState(reemplazosDocumentosVacios);
+const cargaPrestamoAnteriorRef = useRef(0);
+const cargandoSociosConsultaRef = useRef(false);
 
  // ================= USUARIO ACTUAL / AUDITORÍA =================
 const currentUser = (() => {
@@ -495,7 +740,11 @@ const [archivoDocumentoPropiedad, setArchivoDocumentoPropiedad] =
   useState(null);
 
   // ================= ERRORES FORMULARIO =================
-const [erroresFormulario, setErroresFormulario] = useState({});
+  const [erroresFormulario, setErroresFormulario] = useState({});
+  const documentosReutilizables = calcularDocumentosReutilizables(
+    documentosAnteriores, reemplazosDocumentos, newPrestamo.id_socio,
+    evaluacionCrediticia, avalPrestamo, garantiasPrestamo
+  );
 
   const validarArchivoPrestamo = (file) => {
   if (!file) {
@@ -527,7 +776,6 @@ const [erroresFormulario, setErroresFormulario] = useState({});
 
   useEffect(() => {
     fetchGlobalPrestamoStats();
-    fetchSocios();
     if (!idSocio) fetchAllSociosConPrestamoActivo();
     else fetchPrestamosForUser(idSocio);
   }, [idSocio]);
@@ -779,6 +1027,8 @@ const localPlainDateTime = () => {
   };
 
   const fetchSocios = async () => {
+    if (cargandoSociosConsultaRef.current || sociosList !== null) return;
+    cargandoSociosConsultaRef.current = true;
     try {
       const response = await fetch(
         `${SUPABASE_URL}/rest/v1/socios?select=id_socio,nombre,apellido_paterno,apellido_materno`,
@@ -789,6 +1039,8 @@ const localPlainDateTime = () => {
       setSociosList(data);
     } catch (err) {
       console.error('Error al cargar socios:', err);
+    } finally {
+      cargandoSociosConsultaRef.current = false;
     }
   };
 
@@ -1972,10 +2224,10 @@ const confirmarModificarCorrida = async () => {
   }, [newPrestamo.monto_solicitado, newPrestamo.interes, newPrestamo.numero_plazos]);
 
   useEffect(() => {
-    if (idSocio && sociosList && sociosList.length) {
-      setNewPrestamo((prev) => ({ ...prev, id_socio: idSocio }));
+    if (idSocio) {
+      setNewPrestamo((prev) => ({ ...prev, id_socio: String(idSocio) }));
     }
-  }, [idSocio, sociosList]);
+  }, [idSocio]);
 
 // ======================================================
 // =============== SUBIR DOCUMENTO ======================
@@ -2048,6 +2300,11 @@ const subirDocumentoPrestamo = async ({
 };
   
   const resetNuevoPrestamo = () => {
+    cargaPrestamoAnteriorRef.current += 1;
+    setCargandoDatosPrevios(false);
+    setPrestamoBaseAnterior(null);
+    setDocumentosAnteriores(documentosPreviosVacios());
+    setReemplazosDocumentos(reemplazosDocumentosVacios());
  setNewPrestamo({
   id_socio: idSocio || '',
 
@@ -2197,18 +2454,50 @@ setArchivoDocumentoPropiedad(null);
 // ===== CARGAR DATOS DEL ÚLTIMO PRÉSTAMO VIGENTE =======
 // ======================================================
 
-const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
-  if (!idSocioSeleccionado) {
-    resetNuevoPrestamo();
-    setPrestamoBaseAnterior(null);
-    setDocumentosAnteriores({
-      aval: null,
-      propiedad: null,
-      vehiculo: null,
-    });
-    return;
+// Comprueba la disponibilidad del archivo privado sin descargarlo ni exponer su URL.
+const comprobarDocumentoPrestamo = async (ruta, socioId, idPrestamoAnterior) => {
+  if (!ruta || !socioId) return false;
+  try {
+    const origen = ruta.match(/^prestamo_(\d+)\//)?.[1];
+    if (!origen) return false;
+    // Una referencia heredada puede apuntar a un préstamo anterior al último.
+    // Si es así, comprobamos que el préstamo de origen pertenece al mismo socio.
+    if (String(origen) !== String(idPrestamoAnterior)) {
+      const params = new URLSearchParams({
+        id_prestamo: 'eq.' + origen, id_socio: 'eq.' + socioId,
+        select: 'id_prestamo', limit: '1',
+      });
+      const origenResp = await fetch(SUPABASE_URL + '/rest/v1/prestamos?' + params, {
+        headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY },
+      });
+      if (!origenResp.ok) return false;
+      const origenData = await origenResp.json();
+      if (!Array.isArray(origenData) || !origenData.some((p) => String(p.id_prestamo) === origen)) return false;
+    }
+    const pathSeguro = ruta.split('/').map(encodeURIComponent).join('/');
+    const respuesta = await fetch(
+      `${SUPABASE_URL}/storage/v1/object/sign/documentos-prestamos/${pathSeguro}`,
+      {
+        method: 'POST', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY },
+        body: JSON.stringify({ expiresIn: 60 }),
+      }
+    );
+    if (!respuesta.ok) return false;
+    const datos = await respuesta.json();
+    return Boolean(datos?.signedURL || datos?.signedUrl);
+  } catch (_) {
+    return false;
   }
+};
 
+const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
+  // Nunca conservar archivos ni datos del socio seleccionado previamente.
+  resetNuevoPrestamo();
+  if (!idSocioSeleccionado) return;
+  const solicitud = ++cargaPrestamoAnteriorRef.current;
+  const sigueVigente = () => cargaPrestamoAnteriorRef.current === solicitud;
+  setNewPrestamo((prev) => ({ ...prev, id_socio: String(idSocioSeleccionado) }));
   setCargandoDatosPrevios(true);
 
   try {
@@ -2242,25 +2531,8 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
     // ========= SI NO TIENE PRÉSTAMO VIGENTE ===============
     // ======================================================
 
-    if (!prestamoAnterior) {
-
-      resetNuevoPrestamo();
-
-      setNewPrestamo((prev) => ({
-        ...prev,
-        id_socio: String(idSocioSeleccionado),
-      }));
-
-      setPrestamoBaseAnterior(null);
-
-      setDocumentosAnteriores({
-        aval: null,
-        propiedad: null,
-        vehiculo: null,
-      });
-
-      return;
-    }
+    if (!sigueVigente()) return;
+    if (!prestamoAnterior) return;
 
 
     const idPrestamoAnterior =
@@ -2272,7 +2544,7 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
     // ======================================================
 
     const evaluacionResp = await fetch(
-      `${SUPABASE_URL}/rest/v1/evaluaciones_crediticias?id_prestamo=eq.${idPrestamoAnterior}&select=*`,
+      `${SUPABASE_URL}/rest/v1/evaluaciones_crediticias?id_prestamo=eq.${idPrestamoAnterior}&id_socio=eq.${idSocioSeleccionado}&select=*`,
       {
         headers: {
           'Content-Type': 'application/json',
@@ -2296,7 +2568,7 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
     // ======================================================
 
     const avalResp = await fetch(
-      `${SUPABASE_URL}/rest/v1/avales_prestamos?id_prestamo=eq.${idPrestamoAnterior}&select=*`,
+      `${SUPABASE_URL}/rest/v1/avales_prestamos?id_prestamo=eq.${idPrestamoAnterior}&id_socio=eq.${idSocioSeleccionado}&select=*`,
       {
         headers: {
           'Content-Type': 'application/json',
@@ -2320,7 +2592,7 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
     // ======================================================
 
     const garantiasResp = await fetch(
-      `${SUPABASE_URL}/rest/v1/garantias_prestamos?id_prestamo=eq.${idPrestamoAnterior}&select=*`,
+      `${SUPABASE_URL}/rest/v1/garantias_prestamos?id_prestamo=eq.${idPrestamoAnterior}&id_socio=eq.${idSocioSeleccionado}&select=*`,
       {
         headers: {
           'Content-Type': 'application/json',
@@ -2349,6 +2621,23 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
       garantiasData.find(
         (g) => g.tipo_garantia === 'OTRO'
       ) || null;
+
+    if (!sigueVigente()) return;
+    const documentos = {
+      socioId: String(idSocioSeleccionado),
+      firmaAval: avalAnterior && String(avalAnterior.id_socio) === String(idSocioSeleccionado)
+        ? firmaAvalDocumento(avalAnterior) : null,
+      aval: documentoHeredable(avalAnterior, 'aval', idSocioSeleccionado),
+      propiedad: documentoHeredable(propiedadAnterior, 'propiedad', idSocioSeleccionado),
+      vehiculo: documentoHeredable(vehiculoAnterior, 'vehiculo', idSocioSeleccionado),
+    };
+    await Promise.all(['aval', 'propiedad', 'vehiculo'].map(async (tipo) => {
+      if (documentos[tipo]) {
+        documentos[tipo].disponible = await comprobarDocumentoPrestamo(documentos[tipo].ruta, idSocioSeleccionado, idPrestamoAnterior);
+      }
+    }));
+    // Una respuesta retrasada no debe llenar la solicitud de otro socio.
+    if (!sigueVigente()) return;
 
 
     // ======================================================
@@ -2724,16 +3013,7 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
     // ========= CONSERVAR DOCUMENTOS DEL ANTERIOR ==========
     // ======================================================
 
-    setDocumentosAnteriores({
-      aval:
-        avalAnterior?.identificacion_path || null,
-
-      propiedad:
-        propiedadAnterior?.documento_path || null,
-
-      vehiculo:
-        vehiculoAnterior?.documento_path || null,
-    });
+    setDocumentosAnteriores(documentos);
 
 
     setPrestamoBaseAnterior({
@@ -2746,6 +3026,7 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
 
 
   } catch (errorAnterior) {
+    if (!sigueVigente()) return;
 
     console.error(
       'ERROR CARGANDO PRÉSTAMO ANTERIOR:',
@@ -2757,13 +3038,12 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
     );
 
   } finally {
-
-    setCargandoDatosPrevios(false);
-
+    if (sigueVigente()) setCargandoDatosPrevios(false);
   }
 };
   
  const handleCreatePrestamo = async (confirmado = false) => {
+    if (submitting || cargandoDatosPrevios) return;
     if (!newPrestamo.id_socio) return alert('Selecciona un socio.');
     if (!newPrestamo.tipo_fuente_ingreso) {
   return alert(
@@ -2888,14 +3168,6 @@ if (evaluacionCrediticia.cuenta_con_aval) {
   if (!avalPrestamo.ocupacion.trim()) {
     return alert('Indique a qué se dedica el aval.');
   }
-if (
-  !archivoIdentificacionAval &&
-  !documentosAnteriores.aval
-) {
-  return alert(
-    'Debe adjuntar una copia de la identificación del aval.'
-  );
-}
 }  
 
 // ================= VALIDACIÓN GARANTÍAS =================
@@ -2923,14 +3195,6 @@ if (evaluacionCrediticia.tiene_propiedades === 'SI') {
       'Indique el valor estimado de la propiedad.'
     );
   }
-  if (
-  !archivoDocumentoPropiedad &&
-  !documentosAnteriores.propiedad
-) {
-  return alert(
-    'Debe adjuntar el documento que acredita la propiedad.'
-  );
-}
 }
 
 
@@ -2963,14 +3227,6 @@ if (evaluacionCrediticia.tiene_automovil === 'SI') {
       'Indique el valor estimado del vehículo.'
     );
   }
-if (
-  !archivoDocumentoVehiculo &&
-  !documentosAnteriores.vehiculo
-) {
-  return alert(
-    'Debe adjuntar el documento que acredita la propiedad del vehículo.'
-  );
-}
   
 }
 
@@ -3020,7 +3276,7 @@ const erroresArchivos = {};
 
 if (
   evaluacionCrediticia.cuenta_con_aval &&
-  !documentosAnteriores.aval
+  (archivoIdentificacionAval || !documentosReutilizables.aval)
 ) {
   const errorAval = validarArchivoPrestamo(
     archivoIdentificacionAval
@@ -3040,7 +3296,7 @@ if (
 
 if (
   evaluacionCrediticia.tiene_propiedades === 'SI' &&
-  !documentosAnteriores.propiedad
+  (archivoDocumentoPropiedad || !documentosReutilizables.propiedad)
 ) {
   const errorPropiedad = validarArchivoPrestamo(
     archivoDocumentoPropiedad
@@ -3058,7 +3314,7 @@ if (
 
 if (
   evaluacionCrediticia.tiene_automovil === 'SI' &&
-  !documentosAnteriores.vehiculo
+  (archivoDocumentoVehiculo || !documentosReutilizables.vehiculo)
 ) {
   const errorVehiculo = validarArchivoPrestamo(
     archivoDocumentoVehiculo
@@ -3074,12 +3330,15 @@ if (
 // ============== MOSTRAR ERRORES ========================
 // ======================================================
 
-if (Object.keys(erroresArchivos).length > 0) {
+setErroresFormulario((prev) => ({
+  ...prev,
+  identificacionAval: '',
+  documentoPropiedad: '',
+  documentoVehiculo: '',
+  ...erroresArchivos,
+}));
 
-  setErroresFormulario((prev) => ({
-    ...prev,
-    ...erroresArchivos,
-  }));
+if (Object.keys(erroresArchivos).length > 0) {
 
   alert(
     'Hay documentos pendientes o incorrectos. Revise los campos marcados en rojo.'
@@ -3107,6 +3366,24 @@ let idPrestamoCreado = null;
     
     setSubmitting(true);
     try {
+      const reutilizaciones = [
+        ['aval', documentosReutilizables.aval, archivoIdentificacionAval],
+        ['propiedad', documentosReutilizables.propiedad, archivoDocumentoPropiedad],
+        ['vehiculo', documentosReutilizables.vehiculo, archivoDocumentoVehiculo],
+      ];
+      const faltantes = await Promise.all(reutilizaciones.map(async ([tipo, ruta, archivo]) =>
+        ruta && !archivo && !(await comprobarDocumentoPrestamo(ruta, newPrestamo.id_socio, prestamoBaseAnterior?.id_prestamo)) ? tipo : null
+      ));
+      if (faltantes.some(Boolean)) {
+        setDocumentosAnteriores((prev) => {
+          const actualizado = { ...prev };
+          faltantes.filter(Boolean).forEach((tipo) => {
+            if (actualizado[tipo]) actualizado[tipo] = { ...actualizado[tipo], disponible: false };
+          });
+          return actualizado;
+        });
+        throw new Error('Algún documento anterior ya no está disponible. Adjunte el documento correspondiente antes de guardar.');
+      }
       // 1) Insert préstamo (incluye fecha_vencimiento si tu tabla la usa)
      const bodyPrestamo = {
   id_socio: Number(newPrestamo.id_socio),
@@ -3369,13 +3646,13 @@ if (!id_prestamo) {
 // ======================================================
 
 let identificacionAvalPath =
-  documentosAnteriores.aval || null;
+  documentosReutilizables.aval || null;
 
 let documentoPropiedadPath =
-  documentosAnteriores.propiedad || null;
+  documentosReutilizables.propiedad || null;
 
 let documentoVehiculoPath =
-  documentosAnteriores.vehiculo || null;
+  documentosReutilizables.vehiculo || null;
 
 // Identificación del aval
 if (
@@ -3391,38 +3668,26 @@ if (
     });
 }
 
-// Documento de propiedad
-if (
-  evaluacionCrediticia.tiene_propiedades === 'SI' &&
-  !documentosAnteriores.propiedad
-) {
-  const errorPropiedad =
-    validarArchivoPrestamo(
-      archivoDocumentoPropiedad
-    );
-
-  if (errorPropiedad) {
-    erroresArchivos.documentoPropiedad =
-      errorPropiedad;
-  }
+// Documento de propiedad: un archivo nuevo tiene prioridad sobre la referencia heredada.
+if (evaluacionCrediticia.tiene_propiedades === 'SI' && archivoDocumentoPropiedad) {
+  documentoPropiedadPath = await subirDocumentoPrestamo({
+    file: archivoDocumentoPropiedad,
+    idPrestamo: id_prestamo,
+    carpeta: 'propiedad',
+    prefijo: 'documento_propiedad',
+  });
 }
 
-// Documento del vehículo
-if (
-  evaluacionCrediticia.tiene_automovil === 'SI' &&
-  !documentosAnteriores.vehiculo
-) {
-  const errorVehiculo =
-    validarArchivoPrestamo(
-      archivoDocumentoVehiculo
-    );
-
-  if (errorVehiculo) {
-    erroresArchivos.documentoVehiculo =
-      errorVehiculo;
-  }
+// Documento del vehículo: subir el archivo en lugar de limitarse a validarlo.
+if (evaluacionCrediticia.tiene_automovil === 'SI' && archivoDocumentoVehiculo) {
+  documentoVehiculoPath = await subirDocumentoPrestamo({
+    file: archivoDocumentoVehiculo,
+    idPrestamo: id_prestamo,
+    carpeta: 'vehiculo',
+    prefijo: 'documento_vehiculo',
+  });
 }
-      
+
 // ======================================================
 // ============ GUARDAR EVALUACIÓN CREDITICIA ==========
 // ======================================================
@@ -3984,7 +4249,10 @@ if (garantiasParaGuardar.length > 0) {
         </div>
         {currentUserRole === 'admin' && (
           <button
-            onClick={() => setShowAddPrestamoModal(true)}
+            onClick={() => {
+              setShowAddPrestamoModal(true);
+              if (idSocio) cargarDatosPrestamoAnterior(idSocio);
+            }}
           className="w-full md:w-auto px-4 py-3 md:py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition-colors font-medium"
           >
             Registrar nuevo préstamo
@@ -4030,7 +4298,11 @@ if (garantiasParaGuardar.length > 0) {
           type="text"
           placeholder="Buscar por ID de Socio o Nombre Completo..."
           value={searchTerm}
-          onChange={e => setSearchTerm(e.target.value.toLowerCase())}
+          onFocus={() => { if (sociosList === null) fetchSocios(); }}
+          onChange={e => {
+            setSearchTerm(e.target.value.toLowerCase());
+            if (sociosList === null) fetchSocios();
+          }}
           className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
         />
         {searchTerm && sociosList && (sociosList.filter(
@@ -6025,28 +6297,12 @@ const fechaShow =
               {/* Socio */}
               <div>
                 <label className="block text-sm text-slate-700 mb-1">Socio</label>
-                <select
-                  className="w-full px-3 py-2 border rounded-lg"
-                  value={newPrestamo.id_socio}
-                 onChange={async (e) => {
-  const socioId = e.target.value;
-
-  setNewPrestamo((p) => ({
-    ...p,
-    id_socio: socioId,
-  }));
-
-  await cargarDatosPrestamoAnterior(socioId);
-}}
-                  disabled={!!idSocio}
-                >
-                  <option value="">Selecciona un socio…</option>
-                  {(sociosList || []).map(s => (
-                    <option key={s.id_socio} value={s.id_socio}>
-                      #{s.id_socio} — {s.nombre} {s.apellido_paterno} {s.apellido_materno}
-                    </option>
-                  ))}
-                </select>
+                <SelectorSocioNuevoPrestamo
+                  valor={newPrestamo.id_socio}
+                  onChange={cargarDatosPrestamoAnterior}
+                  disabled={submitting}
+                  socioFijo={!!idSocio}
+                />
               </div>
 
 {cargandoDatosPrevios && (
@@ -7223,7 +7479,18 @@ const fechaShow =
         PDF, JPG o PNG. Máximo 10 MB.
       </p>
 
-  {erroresFormulario.identificacionAval && (
+  {!archivoIdentificacionAval && (
+  <EstadoDocumentoHeredado
+    anterior={documentosAnteriores.aval}
+    ruta={documentosReutilizables.aval}
+    cargando={abriendoDocumento === documentosReutilizables.aval}
+    onVer={() => handleVerDocumentoPrestamo(documentosReutilizables.aval)}
+    onOtro={() => setReemplazosDocumentos((prev) => ({ ...prev, aval: true }))}
+    textoOtro="Es otro aval"
+  />
+)}
+
+{erroresFormulario.identificacionAval && (
   <p className="mb-3 text-sm font-semibold text-red-600">
     ⚠ {erroresFormulario.identificacionAval}
   </p>
@@ -7254,7 +7521,7 @@ const fechaShow =
         <span>📎</span>
 
         <span>
-          {archivoIdentificacionAval
+          {(archivoIdentificacionAval || documentosReutilizables.aval)
             ? 'Cambiar archivo'
             : 'Adjuntar identificación'}
         </span>
@@ -7845,6 +8112,17 @@ const fechaShow =
   PDF, JPG o PNG. Máximo 10 MB.
 </p>
 
+{!archivoDocumentoPropiedad && (
+  <EstadoDocumentoHeredado
+    anterior={documentosAnteriores.propiedad}
+    ruta={documentosReutilizables.propiedad}
+    cargando={abriendoDocumento === documentosReutilizables.propiedad}
+    onVer={() => handleVerDocumentoPrestamo(documentosReutilizables.propiedad)}
+    onOtro={() => setReemplazosDocumentos((prev) => ({ ...prev, propiedad: true }))}
+    textoOtro="Es otra propiedad"
+  />
+)}
+
 {erroresFormulario.documentoPropiedad && (
   <p className="mb-3 text-sm font-semibold text-red-600">
     ⚠ {erroresFormulario.documentoPropiedad}
@@ -7876,7 +8154,7 @@ const fechaShow =
             <span>📎</span>
 
             <span>
-              {archivoDocumentoPropiedad
+              {(archivoDocumentoPropiedad || documentosReutilizables.propiedad)
                 ? 'Cambiar documento'
                 : 'Adjuntar documento'}
             </span>
@@ -8125,6 +8403,17 @@ const fechaShow =
   que acredite la propiedad. PDF, JPG o PNG. Máximo 10 MB.
 </p>
 
+{!archivoDocumentoVehiculo && (
+  <EstadoDocumentoHeredado
+    anterior={documentosAnteriores.vehiculo}
+    ruta={documentosReutilizables.vehiculo}
+    cargando={abriendoDocumento === documentosReutilizables.vehiculo}
+    onVer={() => handleVerDocumentoPrestamo(documentosReutilizables.vehiculo)}
+    onOtro={() => setReemplazosDocumentos((prev) => ({ ...prev, vehiculo: true }))}
+    textoOtro="Es otro vehículo"
+  />
+)}
+
 {erroresFormulario.documentoVehiculo && (
   <p className="mb-3 text-sm font-semibold text-red-600">
     ⚠ {erroresFormulario.documentoVehiculo}
@@ -8157,7 +8446,7 @@ const fechaShow =
     <span>📎</span>
 
     <span>
-      {archivoDocumentoVehiculo
+      {(archivoDocumentoVehiculo || documentosReutilizables.vehiculo)
         ? 'Cambiar documento'
         : 'Adjuntar documento'}
     </span>
@@ -8546,7 +8835,7 @@ const fechaShow =
                 <button
                   className="px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60"
                   onClick={handleCreatePrestamo}
-                  disabled={submitting}
+                  disabled={submitting || cargandoDatosPrevios}
                 >
                   {submitting ? 'Guardando…' : 'Guardar'}
                 </button>
@@ -8617,7 +8906,7 @@ const fechaShow =
           onClick={() =>
             handleCreatePrestamo(true)
           }
-          disabled={submitting}
+          disabled={submitting || cargandoDatosPrevios}
           className="
             w-full
             px-4
@@ -9241,3 +9530,4 @@ const fechaShow =
 };
 
 export default PrestamosModule;
+
