@@ -805,6 +805,7 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
   };
 
   const handleEditarAhorro = (ahorro) => {
+    if(ahorro.compensacion_id || Number(ahorro.ahorro_aportado)<0 || ahorro.es_retiro){setError("Este movimiento está auditado y no se puede editar.");return;}
     setEditingAhorro({
       id_ahorro: ahorro.id_ahorro,
       ahorro_aportado: ahorro.ahorro_aportado,
@@ -1005,7 +1006,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
               Ver Detalles
             </button>
 
-            {socioAhorro.ahorros_detalles.length > 0 && (
+            {socioAhorro.ahorros_detalles.length > 0 && !socioAhorro.ahorros_detalles[0].compensacion_id && Number(socioAhorro.ahorros_detalles[0].ahorro_aportado)>=0 && !socioAhorro.ahorros_detalles[0].es_retiro && (
               <button
                 onClick={() =>
                   handleEditarAhorro(socioAhorro.ahorros_detalles[0])
@@ -1086,7 +1087,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                     Ver Detalles
                   </button>
 
-                  {socioAhorro.ahorros_detalles.length > 0 && (
+                  {socioAhorro.ahorros_detalles.length > 0 && !socioAhorro.ahorros_detalles[0].compensacion_id && Number(socioAhorro.ahorros_detalles[0].ahorro_aportado)>=0 && !socioAhorro.ahorros_detalles[0].es_retiro && (
                     <button
                       onClick={() =>
                         handleEditarAhorro(socioAhorro.ahorros_detalles[0])
@@ -1257,11 +1258,11 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                   {selectedSocioAhorros.ahorros_detalles.map(ahorro => {
                     const { fecha, hora } = convertirFechaHoraLocal(ahorro.fecha_hora);
                     const montoDisplay = ahorro.es_retiro ? `-${formatCurrency(Math.abs(ahorro.ahorro_aportado))}` : formatCurrency(ahorro.ahorro_aportado);
-                    const montoColorClass = ahorro.es_retiro ? 'text-red-600' : 'text-slate-900';
+                    const montoColorClass = ahorro.es_retiro || ahorro.compensacion_id ? 'text-red-600' : 'text-slate-900';
                     return (
                       <tr key={ahorro.id_ahorro} className="border-b border-slate-100">
                         <td className="py-2 px-3 text-slate-700">{ahorro.id_ahorro}</td>
-                        <td className={`py-2 px-3 font-bold ${montoColorClass}`}>{montoDisplay}</td>
+                        <td className={`py-2 px-3 font-bold ${montoColorClass}`}>{montoDisplay}{ahorro.compensacion_id&&<p className="text-xs font-normal text-slate-600">Compensación de ahorro a deuda</p>}</td>
                         <td className="py-2 px-3 text-slate-700">{fecha}</td>
                         <td className="py-2 px-3 text-slate-700">{hora}</td>
                       </tr>
