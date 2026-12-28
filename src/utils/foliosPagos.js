@@ -27,8 +27,7 @@ export const ordenarRealizados = (a,b) => (Date.parse(fechaMovimientoPago(b)) ||
 export const ordenarPendientes = (a,b) => String(a.fecha_programada || '9999').localeCompare(String(b.fecha_programada || '9999')) || Number(a.numero_pago)-Number(b.numero_pago);
 export const sumaMoneda = (rows, field) => rows.reduce((s,p)=>s+Math.round(Number(p[field] || 0)*100),0)/100;
 // Verificar el saldo con los movimientos y la corrida; nunca sustituir un saldo por otro.
-const centavosValidos = v => v != null && v !== '' && Number.isFinite(Number(v)) &&
-  Number(v)>=0 && Number.isSafeInteger(Math.round(Number(v)*100));
+const centavosValidos = v => v != null && /^\d+(?:\.\d{1,2})?$/.test(String(v)) && Number.isSafeInteger(Math.round(Number(v)*100));
 const centavos = v => Math.round(Number(v)*100);
 export function conciliarPrestamo(prestamo, realizados, pendientes) {
   if(!centavosValidos(prestamo.monto_solicitado) ||
@@ -37,13 +36,17 @@ export function conciliarPrestamo(prestamo, realizados, pendientes) {
     pendientes.some(p=>!centavosValidos(p.monto_pago))) {
     return {estado:'incompleta',capitalCuotas:null,diferencia:null,estimado:false};
   }
+  if(prestamo.numero_plazos!=null){
+    const cuotas=[...realizados,...pendientes].filter(p=>!p.clase_pago||p.clase_pago==='cuota');
+    if(cuotas.length!==Number(prestamo.numero_plazos)||new Set(cuotas.map(p=>String(p.numero_pago))).size!==cuotas.length)
+      return {estado:'incompleta',capitalCuotas:null,diferencia:null,estimado:false};
+  }
   const principal=centavos(prestamo.monto_solicitado);
   const capitalHist=principal-realizados.reduce((total,p)=>total+centavos(p.capital_pagado),0);
   const totalCuotas=pendientes.reduce((total,p)=>total+centavos(p.monto_pago),0);
   // El capital no puede superar todas las cuotas con interés, incluso si falta desglosar interés.
   const estimado=pendientes.some(p=>p.interes_programado==null);
-  const tasa=Number(prestamo.interes);
-  if(estimado&&(prestamo.interes==null||!Number.isFinite(tasa)||tasa<0)){
+  if(estimado){
     return {estado:capitalHist>totalCuotas?'inconsistente':'incompleta',capitalCuotas:null,diferencia:null,estimado};
   }
   let capitalCuotas=0;
@@ -52,8 +55,7 @@ export function conciliarPrestamo(prestamo, realizados, pendientes) {
     if(p.interes_programado!=null&&(!centavosValidos(p.interes_programado)||centavos(p.interes_programado)>importe)){
       return {estado:'incompleta',capitalCuotas:null,diferencia:null,estimado};
     }
-    // Mismo criterio que usa actualmente el registro seguro de pagos si no hay interés programado.
-    const ip=p.interes_programado==null?Math.min(importe,Math.round(principal*tasa/100)):centavos(p.interes_programado);
+    const ip=centavos(p.interes_programado);
     capitalCuotas+=importe-ip;
   }
   const diferencia=capitalHist-capitalCuotas;
