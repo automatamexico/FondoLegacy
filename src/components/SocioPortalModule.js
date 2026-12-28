@@ -1,3 +1,4 @@
+import { cargarFoliosPagos, leerPagosCompletos, resumenPrestamo, esCompensacionPago, sinMovimientoComp, etiquetaEstatusPago, colorEstatusPago, folioPago, nombreCuota, origenPago, fechaMovimientoPago, ordenarPendientes, sumaMoneda } from '../utils/foliosPagos';
 import { ProtectedImage, localInitialsAvatar } from './ProtectedAsset';
 import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -69,6 +70,10 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
   const [ahorros, setAhorros] = useState([]);
   const [prestamos, setPrestamos] = useState([]);
   const [pagos, setPagos] = useState([]);
+  const [errorFolios, setErrorFolios] = useState('');
+  const [prestamoPagosId, setPrestamoPagosId] = useState(null);
+  const [vistaPagos, setVistaPagos] = useState('realizados');
+  const [paginaPagos, setPaginaPagos] = useState(1);
   const [afore, setAfore] = useState(null);
   const [aportacionesAfore, setAportacionesAfore] = useState([]);
   const [errorAfore, setErrorAfore] = useState('');
@@ -83,6 +88,7 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
 
       try {
         setLoading(true);
+        setError(''); setErrorFolios(''); setPrestamoPagosId(null); setPaginaPagos(1);
         setErrorAfore('');
         setAfore(null);
         setAportacionesAfore([]);
@@ -99,21 +105,24 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
           fetch(`${SUPABASE_URL}/rest/v1/prestamos?id_socio=eq.${idSocio}&select=*&order=id_prestamo.desc`, { headers }),
         ]);
 
+        if (!ahorrosRes.ok || !prestamosRes.ok) throw new Error('No fue posible consultar tu información.');
         const ahorrosData = await ahorrosRes.json();
         const prestamosData = await prestamosRes.json();
+        if (!Array.isArray(prestamosData)) throw new Error('Respuesta de préstamos inválida.');
+        const prestamosVisibles = prestamosData.filter(p=>!p.eliminado);
         setAhorros(Array.isArray(ahorrosData) ? ahorrosData : []);
-        setPrestamos(Array.isArray(prestamosData) ? prestamosData : []);
+        setPrestamos(prestamosVisibles);
 
-        const idsPrestamos = (prestamosData || []).map((p) => p.id_prestamo).filter(Boolean);
-        if (idsPrestamos.length > 0) {
-          const pagosRes = await fetch(
-            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=in.(${idsPrestamos.join(',')})&select=*&order=fecha_programada.desc`,
-            { headers }
-          );
-          const pagosData = await pagosRes.json();
-          setPagos(Array.isArray(pagosData) ? pagosData : []);
-        } else {
-          setPagos([]);
+        const idsPrestamos = prestamosVisibles.map(p=>String(p.id_prestamo)).filter(id=>/^\d+$/.test(id));
+        const filas = [];
+        for (let i=0; i<idsPrestamos.length; i+=50) {
+          filas.push(...await leerPagosCompletos(fetch,
+            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=in.(${idsPrestamos.slice(i,i+50).join(',')})&select=*`, headers));
+        }
+        try { setPagos(await cargarFoliosPagos(filas)); }
+        catch (_) {
+          setPagos(filas);
+          setErrorFolios('No se pudieron consultar los folios. Actualiza la página para verificarlos.');
         }
 
         if (socioActual) {
@@ -169,11 +178,29 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
     [prestamos]
   );
 
-  const proximoPago = useMemo(() => {
-    return pagos
-      .filter((p) => String(p.estatus || '').toLowerCase() !== 'pagado')
-      .sort((a, b) => String(a.fecha_programada || '').localeCompare(String(b.fecha_programada || '')))[0] || null;
-  }, [pagos]);
+  const detallesPrestamos = useMemo(() => {
+    const porPrestamo = new Map();
+    for (const p of pagos) {
+      const id=String(p.id_prestamo);
+      if (!porPrestamo.has(id)) porPrestamo.set(id,[]);
+      porPrestamo.get(id).push(p);
+    }
+    return new Map(prestamos.map(p=>[String(p.id_prestamo),resumenPrestamo(p,porPrestamo.get(String(p.id_prestamo))||[])]));
+  }, [prestamos,pagos]);
+  const prestamosOrdenados = useMemo(() => [...prestamos].sort((a,b)=>{
+    const activo = p=>!['liquidado','cancelado'].includes(String(p.estatus||'').toLowerCase());
+    return Number(activo(b))-Number(activo(a)) || Number(b.id_prestamo)-Number(a.id_prestamo);
+  }),[prestamos]);
+  const proximoPago = useMemo(() => prestamosActivos.map(p=>detallesPrestamos.get(String(p.id_prestamo))?.proximo)
+    .filter(Boolean).sort(ordenarPendientes)[0] || null,[prestamosActivos,detallesPrestamos]);
+  const abrirPagosPrestamo = (id,vista='realizados') => {
+    setPrestamoPagosId(String(id)); setVistaPagos(vista); setPaginaPagos(1); setActive('pagos');
+  };
+
+  const navegarPortal = (id) => {
+    if(id==='pagos'){setPrestamoPagosId(null);setPaginaPagos(1);setVistaPagos('realizados');}
+    setActive(id);
+  };
 
   const ultimoAhorro = ahorros[0] || null;
   const ultimaAportacionAfore = aportacionesAfore[0] || null;
@@ -244,11 +271,11 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
           <p className="text-xs text-slate-500 mt-1">Consulta montos, plazos y estatus</p>
         </button>
 
-        <button onClick={() => setActive('pagos')} className="text-left bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition">
+        <button onClick={() => proximoPago?abrirPagosPrestamo(proximoPago.id_prestamo,'pendientes'):navegarPortal('pagos')} className="text-left bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition">
           <div className="flex items-center justify-between"><span className="text-2xl">📅</span><span className="text-amber-600">Ver →</span></div>
           <p className="mt-4 text-sm text-slate-500">Próximo pago</p>
           <p className="text-2xl font-bold text-slate-900">{proximoPago ? money(proximoPago.monto_pago) : 'Sin pendientes'}</p>
-          <p className="text-xs text-slate-500 mt-1">{proximoPago ? dateText(proximoPago.fecha_programada) : 'Tu cuenta está al corriente'}</p>
+          <p className="text-xs text-slate-500 mt-1">{proximoPago ? 'Préstamo #'+proximoPago.id_prestamo+' · '+dateText(proximoPago.fecha_programada) : 'Tu cuenta está al corriente'}</p>
         </button>
       </div>
 
@@ -345,139 +372,89 @@ const MisAhorros = () => (
     )}
   </div>
 );
-const MisPrestamos = () => (
-  <div className="space-y-4">
-    <div>
-      <h2 className="text-2xl font-bold text-slate-900">Mis préstamos</h2>
-      <p className="text-slate-600">
-        Consulta únicamente los préstamos asociados a tu cuenta.
-      </p>
-    </div>
-
+  const PrestamoResumen = ({prestamo, enPagos=false}) => {
+    const d=detallesPrestamos.get(String(prestamo.id_prestamo));
+    const activo=!['liquidado','cancelado'].includes(String(prestamo.estatus||'').toLowerCase());
+    const existeCorrida=d && (d.realizados.length+d.pendientes.length)>0;
+    const proximo=activo?d?.proximo:null;
+    return <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <button type="button" onClick={()=>abrirPagosPrestamo(prestamo.id_prestamo)} className="text-left hover:text-emerald-700">
+          <p className="text-xs text-slate-500">Préstamo #{prestamo.id_prestamo}</p>
+          <p className="font-bold text-2xl text-slate-900">{money(prestamo.monto_solicitado)}</p>
+          <p className="text-xs text-slate-500">Monto original</p>
+        </button>
+        <span className={`px-3 py-1 rounded-full text-xs font-medium ${activo?'bg-blue-100 text-blue-700':'bg-slate-100 text-slate-700'}`}>{activo?'Activo':prestamo.estatus||'Finalizado'}</span>
+      </div>
+      {existeCorrida ? <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Capital pendiente</p><p className="font-bold">{money(d.capitalPendiente)}</p></div>
+        <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Total pendiente de cuotas (con interés)</p><p className="font-bold">{activo?money(d.totalPendiente):'—'}</p></div>
+        <div className="rounded-xl bg-emerald-50 p-3"><p className="text-xs text-emerald-800">Próximo importe por cubrir</p><p className="font-bold text-emerald-900">{proximo?money(proximo.monto_pago):'Sin pendientes'}</p>{proximo&&<p className="text-xs text-emerald-800">Cuota #{proximo.numero_pago} · {dateText(proximo.fecha_programada)}</p>}</div>
+      </div>:<p className="text-sm text-slate-500">No hay corrida de pagos disponible.</p>}
+      {!enPagos&&<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+        <div><p className="text-slate-500">Plazos</p><p className="font-semibold">{prestamo.numero_plazos||'—'}</p></div>
+        <div><p className="text-slate-500">Tipo de plazo</p><p className="font-semibold capitalize">{prestamo.tipo_plazo||'—'}</p></div>
+        <div><p className="text-slate-500">Interés</p><p className="font-semibold">{prestamo.interes||0}%</p></div>
+        <div><p className="text-slate-500">Fecha de solicitud</p><p className="font-semibold">{dateText(prestamo.fecha_solicitud)}</p></div>
+      </div>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={()=>abrirPagosPrestamo(prestamo.id_prestamo,'realizados')} className="px-4 py-2 rounded-xl bg-emerald-700 text-white font-medium text-sm">Ver pagos realizados</button>
+        <button type="button" onClick={()=>abrirPagosPrestamo(prestamo.id_prestamo,'pendientes')} className="px-4 py-2 rounded-xl border border-slate-200 text-slate-800 font-medium text-sm">Próximos pagos</button>
+      </div>
+    </div>;
+  };
+  const MisPrestamos = () => <div className="space-y-4">
+    <div><h2 className="text-2xl font-bold text-slate-900">Mis préstamos</h2><p className="text-slate-600">Consulta únicamente los préstamos asociados a tu cuenta.</p></div>
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <div className="bg-white rounded-2xl border border-slate-200 p-5">
-        <p className="text-sm text-slate-500">Préstamos activos</p>
-        <p className="text-3xl font-bold text-blue-600 mt-1">
-          {prestamosActivos.length}
-        </p>
-      </div>
-
-      <div className="bg-white rounded-2xl border border-slate-200 p-5">
-        <p className="text-sm text-slate-500">Próximo pago</p>
-        <p className="text-2xl font-bold text-slate-900 mt-1">
-          {proximoPago ? money(proximoPago.monto_pago) : 'Sin pendientes'}
-        </p>
-
-        {proximoPago && (
-          <p className="text-xs text-slate-500 mt-1">
-            {dateText(proximoPago.fecha_programada)}
-          </p>
-        )}
-      </div>
+      <div className="bg-white rounded-2xl border border-slate-200 p-5"><p className="text-sm text-slate-500">Préstamos activos</p><p className="text-3xl font-bold text-blue-600 mt-1">{prestamosActivos.length}</p></div>
+      <div className="bg-white rounded-2xl border border-slate-200 p-5"><p className="text-sm text-slate-500">Próximo pago</p><p className="text-2xl font-bold mt-1">{proximoPago?money(proximoPago.monto_pago):'Sin pendientes'}</p>{proximoPago&&<p className="text-xs text-slate-500">Préstamo #{proximoPago.id_prestamo} · {dateText(proximoPago.fecha_programada)}</p>}</div>
     </div>
-
-    {prestamos.length === 0 ? (
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-slate-500">
-        No tienes préstamos registrados.
-      </div>
-    ) : (
-      <div className="space-y-3">
-        {prestamos.map((prestamo) => {
-          const activo = !['liquidado', 'cancelado'].includes(
-            String(prestamo.estatus || '').toLowerCase()
-          );
-
-          return (
-            <div
-              key={prestamo.id_prestamo}
-              className="bg-white rounded-2xl border border-slate-200 p-5"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs text-slate-500">
-                    Préstamo #{prestamo.id_prestamo}
-                  </p>
-
-                  <p className="text-2xl font-bold text-slate-900">
-                    {money(prestamo.monto_solicitado)}
-                    {pagos.some(p=>String(p.id_prestamo)===String(prestamo.id_prestamo)&&p.compensacion_id)&&<span className="block text-xs font-normal text-slate-600 mt-1">Capital pendiente: {money(Math.max(0,Number(prestamo.monto_solicitado)-pagos.filter(p=>String(p.id_prestamo)===String(prestamo.id_prestamo)&&p.estatus==='pagado').reduce((a,p)=>a+Number(p.capital_pagado||0),0)))}</span>}
-                  </p>
-                </div>
-
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-medium ${
-                    activo
-                      ? 'bg-blue-100 text-blue-700'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {activo ? 'Activo' : prestamo.estatus || 'Finalizado'}
-                </span>
-              </div>
-
-              <div className="mt-5 grid grid-cols-2 gap-4 text-sm">
-                <div>
-                  <p className="text-slate-500">Número de plazos</p>
-                  <p className="font-semibold text-slate-900">
-                    {prestamo.numero_plazos || '—'}
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">Tipo de plazo</p>
-                  <p className="font-semibold text-slate-900 capitalize">
-                    {prestamo.tipo_plazo || '—'}
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">Interés</p>
-                  <p className="font-semibold text-slate-900">
-                    {prestamo.interes || 0}%
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">Fecha de solicitud</p>
-                  <p className="font-semibold text-slate-900">
-                    {dateText(prestamo.fecha_solicitud)}
-                  </p>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    )}
-  </div>
-);
-  const Pagos = () => (
-    <div className="space-y-4">
-      <div><h2 className="text-2xl font-bold text-slate-900">Mis pagos</h2><p className="text-slate-600">Historial y próximos pagos de tus préstamos.</p></div>
-      {pagos.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-slate-500">No tienes pagos registrados.</div>
-      ) : (
-        <div className="space-y-3">
-          {pagos.map((p) => {
-            const pagado = String(p.estatus || '').toLowerCase() === 'pagado';
-            return (
-              <div key={p.id_pago} className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div><p className="text-xs text-slate-500">{p.clase_pago==='abono_capital'?'Abono a capital':p.clase_pago==='abono_parcial'?'Abono parcial':'Pago #'+p.numero_pago}</p><p className="font-bold text-slate-900">{money(p.monto_pago)}</p></div>
-                  <span className={`px-3 py-1 rounded-full text-xs font-medium ${pagado ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{pagado ? (p.compensacion_id&&Number(p.monto_pago)===0?'Saldada por compensación':'Pagado') : 'Pendiente'}</span>
-                </div>
-                <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-                  <div><p className="text-slate-500">Fecha programada</p><p className="font-medium">{dateText(p.fecha_programada)}</p></div>
-                  <div><p className="text-slate-500">Fecha de pago</p><p className="font-medium">{p.fecha_pago ? dateText(p.fecha_pago) : '—'}</p></div>
-                  <div><p className="text-slate-500">Forma de pago</p><p className="font-medium">{p.forma_pago || '—'}</p></div>
-                </div>
-              </div>
-            );
-          })}
+    {prestamosOrdenados.length?prestamosOrdenados.map(p=><PrestamoResumen key={p.id_prestamo} prestamo={p}/>):<p className="bg-white rounded-2xl border p-6 text-center text-slate-500">No tienes préstamos registrados.</p>}
+  </div>;
+  const Pagos = () => {
+    const elegido=prestamosOrdenados.find(p=>String(p.id_prestamo)===prestamoPagosId);
+    const d=elegido?detallesPrestamos.get(String(elegido.id_prestamo)):null;
+    const cerrado=elegido&&['liquidado','cancelado'].includes(String(elegido.estatus||'').toLowerCase());
+    const realizados=d?.realizados||[];
+    const pendientes=cerrado?[]:(d?.pendientes||[]);
+    const filas=vistaPagos==='realizados'?realizados:pendientes;
+    const totalPaginas=Math.max(1,Math.ceil(filas.length/20));
+    const pagina=Math.min(paginaPagos,totalPaginas);
+    return <div className="space-y-4">
+      <div><h2 className="text-2xl font-bold text-slate-900">Mis pagos</h2><p className="text-slate-600">Selecciona un préstamo para consultar sus movimientos.</p></div>
+      {errorFolios&&<p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-900 p-3">{errorFolios}</p>}
+      {!elegido ? (prestamosOrdenados.length?prestamosOrdenados.map(p=><PrestamoResumen key={p.id_prestamo} prestamo={p} enPagos/>):<p className="bg-white rounded-2xl border p-6 text-slate-500">No tienes préstamos registrados.</p>) : <>
+        <button type="button" onClick={()=>{setPrestamoPagosId(null);setPaginaPagos(1);}} className="text-emerald-700 text-sm font-semibold">‹ Ver todos los préstamos</button>
+        <div className="bg-white rounded-2xl border border-slate-200 p-5">
+          <p className="text-sm text-slate-500">Préstamo #{elegido.id_prestamo} · Monto original</p><p className="text-2xl font-bold">{money(elegido.monto_solicitado)}</p>
+          <div className="grid grid-cols-2 gap-3 mt-3 text-sm"><div><p className="text-slate-500">Total pagado</p><p className="font-bold">{money(d?.totalPagado)}</p></div><div><p className="text-slate-500">Total pendiente de cuotas</p><p className="font-bold">{cerrado?'—':money(d?.totalPendiente)}</p></div></div>
         </div>
-      )}
-    </div>
-  );
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Tipo de pagos">
+          {[['realizados','Pagos realizados',realizados.length],['pendientes','Próximos pagos',pendientes.length]].map(([id,label,count])=><button type="button" key={id} aria-pressed={vistaPagos===id} onClick={()=>{setVistaPagos(id);setPaginaPagos(1);}} className={`px-4 py-2 rounded-xl font-medium text-sm ${vistaPagos===id?'bg-emerald-700 text-white':'bg-white border border-slate-200 text-slate-700'}`}>{label} ({count})</button>)}
+        </div>
+        <p className="text-xs text-slate-500">{vistaPagos==='realizados'?'Más recientes primero. Las compensaciones no son pagos en efectivo.':'Por fecha de vencimiento, de la más próxima a la más lejana. Incluye cuotas vencidas.'}</p>
+        {!filas.length&&<p className="bg-white rounded-2xl border p-6 text-center text-slate-500">{vistaPagos==='realizados'?'Aún no hay pagos realizados.':'No hay cuotas pendientes en este préstamo.'}</p>}
+        {filas.slice((pagina-1)*20,pagina*20).map(p=>{
+          const realizado=vistaPagos==='realizados';
+          const comp=esCompensacionPago(p);
+          return <article key={p.id_pago} className={`rounded-2xl border p-4 md:p-5 ${comp?'bg-red-50 border-red-200':'bg-white border-slate-200'}`}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div><p className="text-xs text-slate-500">Préstamo #{elegido.id_prestamo} · {nombreCuota(p)}</p><p className="font-bold text-lg">{money(realizado?p.monto_pagado:p.monto_pago)}</p><p className="text-xs text-slate-500">{realizado?(sinMovimientoComp(p)?'Sin pago adicional':'Importe aplicado'):'Importe pendiente'}</p></div>
+              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${colorEstatusPago(p)}`}>{etiquetaEstatusPago(p)}</span>
+            </div>
+            {comp&&<div className="mt-2 text-sm font-semibold text-red-800 break-words">Folio: {folioPago(p)||'No disponible'}</div>}
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <div><p className="text-slate-500">Fecha programada</p><p className="font-medium">{dateText(p.fecha_programada)}</p></div>
+              {realizado&&<><div><p className="text-slate-500">{sinMovimientoComp(p)?'Fecha de compensación':'Fecha de pago'}</p><p className="font-medium">{dateText(fechaMovimientoPago(p))}</p></div><div><p className="text-slate-500">Origen del pago</p><p className="font-medium">{origenPago(p)}</p></div><div><p className="text-slate-500">Capital pagado</p><p className="font-medium">{money(p.capital_pagado)}</p></div><div><p className="text-slate-500">Interés pagado</p><p className="font-medium">{money(p.interes_pagado)}</p></div></>}
+              {!realizado&&p.interes_programado!=null&&<><div><p className="text-slate-500">Capital pendiente de cuota</p><p className="font-medium">{money(Math.max(0,Number(p.monto_pago)-Number(p.interes_programado)))}</p></div><div><p className="text-slate-500">Interés pendiente de cuota</p><p className="font-medium">{money(p.interes_programado)}</p></div></>}
+            </div>
+          </article>;
+        })}
+        {filas.length>20&&<div className="flex items-center justify-between text-sm"><button disabled={pagina<=1} onClick={()=>setPaginaPagos(pagina-1)} className="border rounded-lg px-3 py-2 disabled:opacity-40">Anterior</button><span>{pagina} / {totalPaginas}</span><button disabled={pagina>=totalPaginas} onClick={()=>setPaginaPagos(pagina+1)} className="border rounded-lg px-3 py-2 disabled:opacity-40">Siguiente</button></div>}
+        {vistaPagos==='realizados'&&filas.length>0&&<p className="text-xs text-slate-500">Total aplicado en compensaciones de este préstamo: {money(sumaMoneda(filas.filter(esCompensacionPago),'monto_pagado'))}.</p>}
+      </>}
+    </div>;
+  };
 
   const Perfil = () => {
     const campos = [
@@ -604,7 +581,7 @@ const MisPrestamos = () => (
       <div className="max-w-7xl mx-auto flex">
         <aside className="hidden md:block w-64 shrink-0 p-5">
           <div className="bg-white rounded-2xl border border-slate-200 p-3 sticky top-20">
-            {navItems.map((item) => <button key={item.id} onClick={() => setActive(item.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-left mb-1 ${active === item.id ? 'bg-emerald-50 text-emerald-800 font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}><span>{item.icon}</span>{item.label}</button>)}
+            {navItems.map((item) => <button key={item.id} onClick={() => navegarPortal(item.id)} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-left mb-1 ${active === item.id ? 'bg-emerald-50 text-emerald-800 font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}><span>{item.icon}</span>{item.label}</button>)}
           </div>
         </aside>
 
@@ -624,7 +601,7 @@ const MisPrestamos = () => (
     navItems.length === 6 ? 'grid-cols-6' : 'grid-cols-5'
   } gap-1`}
 >
-          {navItems.map((item) => <button key={item.id} onClick={() => setActive(item.id)} className={`min-w-[64px] px-2 py-1 rounded-xl text-center ${active === item.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500'}`}><span className="block text-lg">{item.icon}</span><span className="block text-[9px] leading-tight font-medium truncate">{item.label}</span></button>)}
+          {navItems.map((item) => <button key={item.id} onClick={() => navegarPortal(item.id)} className={`min-w-[64px] px-2 py-1 rounded-xl text-center ${active === item.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500'}`}><span className="block text-lg">{item.icon}</span><span className="block text-[9px] leading-tight font-medium truncate">{item.label}</span></button>)}
         </div>
       </nav>
     </div>
