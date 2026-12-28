@@ -193,6 +193,7 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
   }),[prestamos]);
   const proximoPago = useMemo(() => prestamosActivos.map(p=>detallesPrestamos.get(String(p.id_prestamo))?.proximo)
     .filter(Boolean).sort(ordenarPendientes)[0] || null,[prestamosActivos,detallesPrestamos]);
+  const proximoPagoEnRevision=Boolean(proximoPago&&detallesPrestamos.get(String(proximoPago.id_prestamo))?.conciliacion.estado!=='ok');
   const abrirPagosPrestamo = (id,vista='realizados') => {
     setPrestamoPagosId(String(id)); setVistaPagos(vista); setPaginaPagos(1); setActive('pagos');
   };
@@ -273,9 +274,9 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
 
         <button onClick={() => proximoPago?abrirPagosPrestamo(proximoPago.id_prestamo,'pendientes'):navegarPortal('pagos')} className="text-left bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition">
           <div className="flex items-center justify-between"><span className="text-2xl">📅</span><span className="text-amber-600">Ver →</span></div>
-          <p className="mt-4 text-sm text-slate-500">Próximo pago</p>
+          <p className="mt-4 text-sm text-slate-500">{proximoPagoEnRevision?'Próxima cuota por confirmar':'Próximo pago'}</p>
           <p className="text-2xl font-bold text-slate-900">{proximoPago ? money(proximoPago.monto_pago) : 'Sin pendientes'}</p>
-          <p className="text-xs text-slate-500 mt-1">{proximoPago ? 'Préstamo #'+proximoPago.id_prestamo+' · '+dateText(proximoPago.fecha_programada) : 'Tu cuenta está al corriente'}</p>
+          <p className="text-xs text-slate-500 mt-1">{proximoPago ? 'Préstamo #'+proximoPago.id_prestamo+' · '+dateText(proximoPago.fecha_programada) : 'No hay cuotas programadas pendientes'}</p>
         </button>
       </div>
 
@@ -372,11 +373,22 @@ const MisAhorros = () => (
     )}
   </div>
 );
+  const AvisoConciliacion = ({detalle}) => {
+    const c=detalle?.conciliacion;
+    if(!c||c.estado==='ok')return null;
+    return <div role="status" className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900">
+      <p className="font-semibold">Saldo en revisión</p>
+      <p className="mt-1">{c.estado==='incompleta'?'Faltan datos para conciliar los pagos y la corrida.':'El capital según los pagos registrados no coincide con el capital de las cuotas pendientes.'}</p>
+      {c.capitalCuotas!=null&&<p className="mt-1">Capital {c.estimado?'estimado en':'de'} las cuotas: {money(c.capitalCuotas)} · Diferencia: {money(Math.abs(c.diferencia))}.</p>}
+      <p className="mt-1">Consulta con administración para confirmar el saldo y el siguiente importe antes de pagar.</p>
+    </div>;
+  };
   const PrestamoResumen = ({prestamo, enPagos=false}) => {
     const d=detallesPrestamos.get(String(prestamo.id_prestamo));
     const activo=!['liquidado','cancelado'].includes(String(prestamo.estatus||'').toLowerCase());
     const existeCorrida=d && (d.realizados.length+d.pendientes.length)>0;
     const proximo=activo?d?.proximo:null;
+    const revisar=activo&&!!d&&d.conciliacion.estado!=='ok';
     return <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
       <div className="flex items-start justify-between gap-3">
         <button type="button" onClick={()=>abrirPagosPrestamo(prestamo.id_prestamo)} className="text-left hover:text-emerald-700">
@@ -387,10 +399,11 @@ const MisAhorros = () => (
         <span className={`px-3 py-1 rounded-full text-xs font-medium ${activo?'bg-blue-100 text-blue-700':'bg-slate-100 text-slate-700'}`}>{activo?'Activo':prestamo.estatus||'Finalizado'}</span>
       </div>
       {existeCorrida ? <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Capital pendiente</p><p className="font-bold">{money(d.capitalPendiente)}</p></div>
-        <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Total pendiente de cuotas (con interés)</p><p className="font-bold">{activo?money(d.totalPendiente):'—'}</p></div>
-        <div className="rounded-xl bg-emerald-50 p-3"><p className="text-xs text-emerald-800">Próximo importe por cubrir</p><p className="font-bold text-emerald-900">{proximo?money(proximo.monto_pago):'Sin pendientes'}</p>{proximo&&<p className="text-xs text-emerald-800">Cuota #{proximo.numero_pago} · {dateText(proximo.fecha_programada)}</p>}</div>
+        <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">{revisar?'Capital según pagos registrados':'Capital pendiente'}</p><p className="font-bold">{d.conciliacion.estado==='incompleta'?'Por verificar':money(d.capitalPendiente)}</p></div>
+        <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">{revisar?'Total de cuotas registradas (con interés)':'Total pendiente de cuotas (con interés)'}</p><p className="font-bold">{activo?money(d.totalPendiente):'—'}</p></div>
+        <div className={`rounded-xl p-3 ${revisar?'bg-amber-50 text-amber-900':'bg-emerald-50 text-emerald-900'}`}><p className="text-xs">{revisar?'Próxima cuota por confirmar':'Próximo importe por cubrir'}</p><p className="font-bold">{proximo?money(proximo.monto_pago):'Sin cuotas pendientes'}</p>{proximo&&<p className="text-xs">Cuota #{proximo.numero_pago} · {dateText(proximo.fecha_programada)}</p>}</div>
       </div>:<p className="text-sm text-slate-500">No hay corrida de pagos disponible.</p>}
+      {revisar&&existeCorrida&&<AvisoConciliacion detalle={d}/>}
       {!enPagos&&<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
         <div><p className="text-slate-500">Plazos</p><p className="font-semibold">{prestamo.numero_plazos||'—'}</p></div>
         <div><p className="text-slate-500">Tipo de plazo</p><p className="font-semibold capitalize">{prestamo.tipo_plazo||'—'}</p></div>
@@ -407,7 +420,7 @@ const MisAhorros = () => (
     <div><h2 className="text-2xl font-bold text-slate-900">Mis préstamos</h2><p className="text-slate-600">Consulta únicamente los préstamos asociados a tu cuenta.</p></div>
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <div className="bg-white rounded-2xl border border-slate-200 p-5"><p className="text-sm text-slate-500">Préstamos activos</p><p className="text-3xl font-bold text-blue-600 mt-1">{prestamosActivos.length}</p></div>
-      <div className="bg-white rounded-2xl border border-slate-200 p-5"><p className="text-sm text-slate-500">Próximo pago</p><p className="text-2xl font-bold mt-1">{proximoPago?money(proximoPago.monto_pago):'Sin pendientes'}</p>{proximoPago&&<p className="text-xs text-slate-500">Préstamo #{proximoPago.id_prestamo} · {dateText(proximoPago.fecha_programada)}</p>}</div>
+      <div className="bg-white rounded-2xl border border-slate-200 p-5"><p className="text-sm text-slate-500">{proximoPagoEnRevision?'Próxima cuota por confirmar':'Próximo pago'}</p><p className="text-2xl font-bold mt-1">{proximoPago?money(proximoPago.monto_pago):'Sin pendientes'}</p>{proximoPago&&<p className="text-xs text-slate-500">Préstamo #{proximoPago.id_prestamo} · {dateText(proximoPago.fecha_programada)}</p>}</div>
     </div>
     {prestamosOrdenados.length?prestamosOrdenados.map(p=><PrestamoResumen key={p.id_prestamo} prestamo={p}/>):<p className="bg-white rounded-2xl border p-6 text-center text-slate-500">No tienes préstamos registrados.</p>}
   </div>;
@@ -415,6 +428,7 @@ const MisAhorros = () => (
     const elegido=prestamosOrdenados.find(p=>String(p.id_prestamo)===prestamoPagosId);
     const d=elegido?detallesPrestamos.get(String(elegido.id_prestamo)):null;
     const cerrado=elegido&&['liquidado','cancelado'].includes(String(elegido.estatus||'').toLowerCase());
+    const revisar=!!d&&!cerrado&&d.conciliacion.estado!=='ok';
     const realizados=d?.realizados||[];
     const pendientes=cerrado?[]:(d?.pendientes||[]);
     const filas=vistaPagos==='realizados'?realizados:pendientes;
@@ -429,6 +443,7 @@ const MisAhorros = () => (
           <p className="text-sm text-slate-500">Préstamo #{elegido.id_prestamo} · Monto original</p><p className="text-2xl font-bold">{money(elegido.monto_solicitado)}</p>
           <div className="grid grid-cols-2 gap-3 mt-3 text-sm"><div><p className="text-slate-500">Total pagado</p><p className="font-bold">{money(d?.totalPagado)}</p></div><div><p className="text-slate-500">Total pendiente de cuotas</p><p className="font-bold">{cerrado?'—':money(d?.totalPendiente)}</p></div></div>
         </div>
+        {revisar&&<AvisoConciliacion detalle={d}/>}
         <div className="flex flex-wrap gap-2" role="group" aria-label="Tipo de pagos">
           {[['realizados','Pagos realizados',realizados.length],['pendientes','Próximos pagos',pendientes.length]].map(([id,label,count])=><button type="button" key={id} aria-pressed={vistaPagos===id} onClick={()=>{setVistaPagos(id);setPaginaPagos(1);}} className={`px-4 py-2 rounded-xl font-medium text-sm ${vistaPagos===id?'bg-emerald-700 text-white':'bg-white border border-slate-200 text-slate-700'}`}>{label} ({count})</button>)}
         </div>
@@ -439,7 +454,7 @@ const MisAhorros = () => (
           const comp=esCompensacionPago(p);
           return <article key={p.id_pago} className={`rounded-2xl border p-4 md:p-5 ${comp?'bg-red-50 border-red-200':'bg-white border-slate-200'}`}>
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <div><p className="text-xs text-slate-500">Préstamo #{elegido.id_prestamo} · {nombreCuota(p)}</p><p className="font-bold text-lg">{money(realizado?p.monto_pagado:p.monto_pago)}</p><p className="text-xs text-slate-500">{realizado?(sinMovimientoComp(p)?'Sin pago adicional':'Importe aplicado'):'Importe pendiente'}</p></div>
+              <div><p className="text-xs text-slate-500">Préstamo #{elegido.id_prestamo} · {nombreCuota(p)}</p><p className="font-bold text-lg">{money(realizado?p.monto_pagado:p.monto_pago)}</p><p className="text-xs text-slate-500">{realizado?(sinMovimientoComp(p)?'Sin pago adicional':'Importe aplicado'):(revisar?'Importe registrado · por confirmar':'Importe pendiente')}</p></div>
               <span className={`px-3 py-1 rounded-full text-xs font-semibold ${colorEstatusPago(p)}`}>{etiquetaEstatusPago(p)}</span>
             </div>
             {comp&&<div className="mt-2 text-sm font-semibold text-red-800 break-words">Folio: {folioPago(p)||'No disponible'}</div>}
