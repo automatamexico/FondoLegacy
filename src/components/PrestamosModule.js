@@ -1,5 +1,6 @@
 import { ProtectedImage, ProtectedFrame } from './ProtectedAsset';
 import { authenticatedFetch as fetch } from '../supabaseClient';
+import DistribuirPagoIntereses, { calcularBasePago, registrarPagoDistribuido } from './DistribuirPagoIntereses';
 // src/components/PrestamosModule.js
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { convertirFechaHoraLocal } from '../utils/dateFormatter';
@@ -661,6 +662,7 @@ const [errorModificarCorrida, setErrorModificarCorrida] =
 const [showPagoPrestamoModal, setShowPagoPrestamoModal] =
   useState(false);
 
+const guardandoPagoDistribucionRef = useRef(false);
 const [showConfirmPagoPrestamo, setShowConfirmPagoPrestamo] =
   useState(false);
 
@@ -1671,92 +1673,28 @@ const validarPagoDesdePrestamo = () => {
     return;
   }
 
+  try { calcularBasePago(montoPagoPrestamo, selectedPrestamo); }
+  catch (error) { alert(error.message); return; }
   setShowConfirmPagoPrestamo(true);
 };
 
-const confirmarPagoDesdePrestamo = async () => {
-  if (
-    !pagoPrestamoTarget?.id_pago ||
-    !selectedPrestamo
-  ) {
-    alert(
-      'No se encontró la información necesaria del pago.'
-    );
-    return;
-  }
-
+const confirmarPagoDesdePrestamo = async (distribucion) => {
+  if (!pagoPrestamoTarget?.id_pago || !selectedPrestamo || guardandoPagoDistribucionRef.current) return;
+  guardandoPagoDistribucionRef.current = true;
   setGuardandoPagoPrestamo(true);
-
   try {
-    const monto = Number(montoPagoPrestamo);
-
-    const montoPrestamo = Number(
-      selectedPrestamo.monto_solicitado || 0
-    );
-
-    const numeroPlazos = Number(
-      selectedPrestamo.numero_plazos || 1
-    );
-
-    const interesPrestamo = Number(
-      selectedPrestamo.interes || 0
-    );
-
-    const capitalEstimado =
-      montoPrestamo / numeroPlazos;
-
-    const interesEstimado =
-      montoPrestamo * (interesPrestamo / 100);
-
-    const interesPagado = Math.min(
-      monto,
-      interesEstimado
-    );
-
-    const capitalPagado = Math.max(
-      monto - interesPagado,
-      0
-    );
-
     const fechaHoraLocal = localPlainDateTime();
-    const soloFecha = fechaHoraLocal.slice(0, 10);
-
-    const bodyPago = {
-      fecha_pago: soloFecha,
-      fecha_hora_pago: fechaHoraLocal,
-      estatus: 'pagado',
-      monto_pagado: monto,
-      interes_pagado: interesPagado,
-      capital_pagado: capitalPagado,
-      forma_pago: formaPagoPrestamo,
-      nota:
-        String(notaPagoPrestamo || '')
-          .trim()
-          .toUpperCase() || null,
-    };
-
-    const pagoResponse = await fetch(
-      `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_pago=eq.${pagoPrestamoTarget.id_pago}`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        },
-        body: JSON.stringify(bodyPago),
-      }
-    );
-
-    if (!pagoResponse.ok) {
-      const detalle = await pagoResponse.text();
-
-      throw new Error(
-        `No se pudo registrar el pago: ${detalle}`
-      );
-    }
+    await registrarPagoDistribuido({
+      idPago: pagoPrestamoTarget.id_pago,
+      idPrestamo: selectedPrestamo.id_prestamo,
+      distribucion,
+      formaPago: formaPagoPrestamo,
+      nota: String(notaPagoPrestamo || '').trim().toUpperCase() || null,
+      fechaHora: fechaHoraLocal,
+    });
 
     // Registrar multa por hoja, cuando corresponda
+    try {
     if (
       multaHojaPrestamo === 'si' &&
       Number(montoMultaPrestamo) > 0 &&
@@ -1793,6 +1731,9 @@ const confirmarPagoDesdePrestamo = async () => {
       }
     }
 
+    } catch (errorMulta) {
+      console.warn('El pago se registró, pero no se pudo confirmar la multa.', errorMulta);
+    }
     setShowConfirmPagoPrestamo(false);
     setShowPagoPrestamoModal(false);
     setPagoPrestamoTarget(null);
@@ -1802,12 +1743,13 @@ const confirmarPagoDesdePrestamo = async () => {
     setMultaHojaPrestamo('no');
     setMontoMultaPrestamo('');
 
-    // Recargar el historial del mismo préstamo
-    await handleVerDetallesPrestamo(
-      selectedPrestamo
-    );
-
-    await fetchGlobalPrestamoStats();
+    // Recargar el historial del mismo préstamo después del pago confirmado.
+    try {
+      await handleVerDetallesPrestamo(selectedPrestamo);
+      await fetchGlobalPrestamoStats();
+    } catch (_) {
+      alert('Pago registrado. No fue posible refrescar el historial; vuelve a abrirlo.');
+    }
 
     setToastMessage(
       'Pago registrado correctamente.'
@@ -1828,6 +1770,7 @@ const confirmarPagoDesdePrestamo = async () => {
         'No se pudo registrar el pago.'
     );
   } finally {
+    guardandoPagoDistribucionRef.current = false;
     setGuardandoPagoPrestamo(false);
   }
 };
@@ -6162,7 +6105,7 @@ const fechaShow =
 )}
 
 {/* MODAL: REALIZAR PAGO DESDE PRÉSTAMOS */}
-{showPagoPrestamoModal &&
+{showPagoPrestamoModal && !showConfirmPagoPrestamo &&
   pagoPrestamoTarget && (
     <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl w-full max-w-md shadow-xl p-5 max-h-[92vh] overflow-y-auto">
@@ -6352,51 +6295,11 @@ const fechaShow =
     </div>
   )}
 
-{/* CONFIRMACIÓN DEL PAGO */}
+{/* DISTRIBUCIÓN Y CONFIRMACIÓN DEL PAGO */}
 {showConfirmPagoPrestamo && (
-  <div className="fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-4">
-    <div className="bg-white rounded-2xl w-full max-w-md shadow-xl p-5 text-center">
-      <h3 className="text-lg font-semibold mb-3">
-        ¿Está seguro que desea aplicar el pago?
-      </h3>
-
-      <p className="text-slate-700 mb-5">
-        Se registrará el pago por{' '}
-        {formatCurrency(
-          Number(montoPagoPrestamo)
-        )}
-        .
-      </p>
-
-      <div className="flex flex-col-reverse sm:flex-row justify-center gap-3">
-        <button
-          type="button"
-          className="w-full sm:w-auto px-4 py-2 bg-slate-100 rounded-lg"
-          onClick={() =>
-            setShowConfirmPagoPrestamo(false)
-          }
-          disabled={guardandoPagoPrestamo}
-        >
-          Cancelar
-        </button>
-
-        <button
-          type="button"
-          className={`w-full sm:w-auto px-4 py-2 rounded-lg text-white ${
-            guardandoPagoPrestamo
-              ? 'bg-emerald-400 cursor-wait'
-              : 'bg-emerald-600 hover:bg-emerald-700'
-          }`}
-          onClick={confirmarPagoDesdePrestamo}
-          disabled={guardandoPagoPrestamo}
-        >
-          {guardandoPagoPrestamo
-            ? 'Aplicando...'
-            : 'Aceptar'}
-        </button>
-      </div>
-    </div>
-  </div>
+  <DistribuirPagoIntereses monto={montoPagoPrestamo} prestamo={selectedPrestamo}
+    onCancelar={() => setShowConfirmPagoPrestamo(false)}
+    onConfirmar={confirmarPagoDesdePrestamo} guardando={guardandoPagoPrestamo} />
 )}
 
       {/* === MODAL: Registrar nuevo préstamo === */}
