@@ -4,6 +4,7 @@ import LoginForm from './components/LoginForm';
 import DashboardHeader from './components/DashboardHeader';
 import DashboardSidebar from './components/DashboardSidebar';
 import DashboardMain from './components/DashboardMain';
+import TesoreriaModule from './components/TesoreriaModule';
 import SociosModule from './components/SociosModule';
 import AhorrosModule from './components/AhorrosModule';
 import PrestamosModule from './components/PrestamosModule';
@@ -29,6 +30,7 @@ function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [activeSection, setActiveSection] = useState('dashboard');
   const [workMode, setWorkMode] = useState(null);
+  const [tesoreriaCategoria, setTesoreriaCategoria] = useState('');
   const [userPermissions, setUserPermissions] = useState([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -92,6 +94,7 @@ function App() {
 
   const canAccess = (moduleId) => {
     if (!currentUser) return false;
+    if (moduleId === 'tesoreria') return getUserRole(currentUser) === 'admin';
     if (isAdminUser(currentUser)) return true;
     if (userPermissions.includes('*')) return true;
     return userPermissions.includes(moduleId);
@@ -104,6 +107,7 @@ function App() {
     setCurrentUser(null);
     setUserPermissions([]);
     setWorkMode(null);
+    setTesoreriaCategoria('');
     setMobileMenuOpen(false);
     localStorage.removeItem('currentUser');
     localStorage.removeItem('id_socio');
@@ -233,8 +237,9 @@ function App() {
     <DashboardMain
       onBackToHome={backToHomeSelect}
       canNavigate={canAccess}
-      onNavigate={(section) => {
+      onNavigate={(section, categoria) => {
         if (canAccess(section)) {
+          if (section === 'tesoreria') setTesoreriaCategoria(categoria || '');
           setActiveSection(section);
           setMobileMenuOpen(false);
         }
@@ -265,6 +270,8 @@ case 'auditoria-prestamos':
         return <RetirosModule />;
       case 'reportes':
         return <ReportesModule />;
+      case 'tesoreria':
+        return <TesoreriaModule key={tesoreriaCategoria} categoriaInicial={tesoreriaCategoria} />;
       case 'multas-renovaciones':
         return <MultasRenovacionesModule />;
      default:
@@ -272,8 +279,9 @@ case 'auditoria-prestamos':
     <DashboardMain
       onBackToHome={backToHomeSelect}
       canNavigate={canAccess}
-      onNavigate={(section) => {
+      onNavigate={(section, categoria) => {
         if (canAccess(section)) {
+          if (section === 'tesoreria') setTesoreriaCategoria(categoria || '');
           setActiveSection(section);
           setMobileMenuOpen(false);
         }
@@ -354,6 +362,8 @@ case 'auditoria-prestamos':
          <DashboardSidebar
   activeSection={activeSection}
   onSectionChange={(section) => {
+    if (!canAccess(section)) return;
+    if (section === 'tesoreria') setTesoreriaCategoria('');
     setActiveSection(section);
     setMobileMenuOpen(false);
   }}
@@ -374,4 +384,5 @@ case 'auditoria-prestamos':
 }
 
 export default App;
+
 
