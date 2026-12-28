@@ -406,10 +406,10 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
  </div>;
 }
 
-export function CompensacionesHistorial({socioId=null,alCerrar,folioInicial='',idInicial=null}){
+export function CompensacionesHistorial({socioId=null,alCerrar}){
  const filtrosVacios=()=>({busqueda:'',modalidad:'',estado:'',desde:'',hasta:''});
  const [page,setPage]=useState(0),[res,setRes]=useState(null),[err,setErr]=useState(''),[loading,setLoading]=useState(true),[detail,setDetail]=useState(null);
- const [draft,setDraft]=useState(()=>({...filtrosVacios(),busqueda:folioInicial})),[filtros,setFiltros]=useState(()=>({...filtrosVacios(),busqueda:folioInicial})),[revision,setRevision]=useState(0),[accion,setAccion]=useState(false);
+ const [draft,setDraft]=useState(filtrosVacios),[filtros,setFiltros]=useState(filtrosVacios),[revision,setRevision]=useState(0),[accion,setAccion]=useState(false);
  const actualizarFiltro=(k,v)=>setDraft(d=>({...d,[k]:v}));
  const buscar=()=>{if(draft.desde&&draft.hasta&&draft.desde>draft.hasta){setErr('La fecha inicial no puede ser posterior a la final.');return;}setPage(0);setDetail(null);setFiltros({...draft,busqueda:draft.busqueda.trim()});};
  const limpiarFiltros=()=>{setDraft(filtrosVacios());setFiltros(filtrosVacios());setPage(0);setDetail(null);};
@@ -417,17 +417,7 @@ export function CompensacionesHistorial({socioId=null,alCerrar,folioInicial='',i
   p_socio:socioId,p_offset:page*20,p_limite:20,p_busqueda:filtros.busqueda,p_modalidad:filtros.modalidad||null,
   p_estado:filtros.estado||null,p_desde:filtros.desde||null,p_hasta:filtros.hasta||null
  },c.signal).then(r=>{if(!c.signal.aborted)setRes(r);}).catch(e=>{if(!c.signal.aborted){setErr(e.message);setRes(null);}}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();},[page,socioId,filtros,revision]);
- // Al abrir un resultado del buscador principal, mostrar de inmediato su detalle.
- useEffect(()=>{
-  if(!idInicial)return undefined;
-  const c=new AbortController();setAccion(true);
-  rpc('legacy_comp_folio_detalle',{p_id:idInicial},c.signal)
-   .then(d=>{if(!c.signal.aborted)setDetail({r:d.resumen,d:d.propuesta});})
-   .catch(e=>{if(!c.signal.aborted)setErr(e.message);})
-   .finally(()=>{if(!c.signal.aborted)setAccion(false);});
-  return()=>c.abort();
- },[idInicial]);
- const ver=async r=>{try{setAccion(true);setErr('');const d=await rpc('legacy_comp_folio_detalle',{p_id:r.id});setDetail({r:d.resumen,d:d.propuesta});}catch(e){setErr(e.message);}finally{setAccion(false);}};
+ const ver=async r=>{try{setAccion(true);setErr('');const d=await rpc('legacy_comp_folio_detalle',{p_id:r.id});setDetail({r:d.resumen,d:d.propuesta,original:d.propuesta_original});}catch(e){setErr(e.message);}finally{setAccion(false);}};
  const cancelar=async r=>{
   const motivo=window.prompt('Motivo para cancelar la propuesta '+r.folio_compensacion+' (no se modifica ningún saldo):','Propuesta no autorizada');
   if(motivo===null)return;
@@ -437,7 +427,7 @@ export function CompensacionesHistorial({socioId=null,alCerrar,folioInicial='',i
    if(x.estado==='aplicado')setErr('El folio ya fue aplicado. No se realizó ninguna cancelación.');
   }catch(e){setErr(e.message);}finally{setAccion(false);}
  };
- const imprimir=()=>{try{abrirPdfCompensacion(detail.d,{nombre:detail.r.socio_nombre});}catch(e){setErr(e.message||'No se pudo generar el PDF.');}};
+ const imprimir=()=>{try{abrirPdfCompensacion(detail.original||detail.d,{nombre:detail.r.socio_nombre});}catch(e){setErr(e.message||'No se pudo generar el PDF.');}};
  const estados={pendiente:['Pendiente','bg-amber-50 text-amber-800'],aplicado:['Aplicado','bg-emerald-50 text-emerald-800'],cancelado:['Cancelado','bg-red-50 text-red-800']};
  const etiquetaEstado=e=>estados[e]?.[0]||e;
  const horaLocal=v=>v?new Intl.DateTimeFormat('es-MX',{timeZone:'America/Mexico_City',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(v)):'—';
@@ -467,6 +457,7 @@ export function CompensacionesHistorial({socioId=null,alCerrar,folioInicial='',i
    <p className="text-sm">{detail.r.socio_nombre} · Socio #{detail.r.id_socio} · Préstamo #{detail.r.id_prestamo} · {date(detail.r.fecha)} {horaLocal(detail.r.registrado_en)}{detail.r.cerrado_en?' · Cerrado: '+fechaHoraLocal(detail.r.cerrado_en):''}</p>
    {detail.r.estado==='aplicado'?<p className="text-sm">Motivo: {detail.r.motivo||'—'} · Referencia documental: {detail.r.autorizacion_socio||'Sin referencia adicional'}{detail.r.confirmacion_socio===true?' · Autorización confirmada por el administrador':''}</p>:<p className="text-sm font-medium text-slate-700">Propuesta sin aplicación financiera. Los valores siguientes son los de la simulación original.</p>}
    {detail.r.estado==='cancelado'&&<p className="text-sm text-red-800">Canceló: {detail.r.cancelado_nombre} · Motivo: {detail.r.motivo_cancelacion}</p>}
+   {detail.d.conciliacion_financiera&&<div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-bold">Conciliación auditada · {detail.d.conciliacion_financiera}</p><p>Se muestra el desglose corregido. El monto descontado del ahorro y el folio original no cambiaron. El PDF original conserva los valores de la propuesta antes de la conciliación.</p></div>}
    <div className="grid grid-cols-1 md:grid-cols-3 gap-2">{[['Ahorro',detail.r.ahorro_antes,detail.r.ahorro_despues],['Capital',detail.r.capital_antes,detail.r.capital_despues],['Cuotas pendientes',detail.r.deuda_antes,detail.r.deuda_despues]].map(([k,a,b])=><div className="bg-white border rounded-lg p-3" key={k}><p className="font-semibold">{k}</p><p>{money(a)} → {money(b)}</p></div>)}</div>
    <p className="text-sm">Capital {detail.r.estado==='aplicado'?'aplicado':'propuesto'}: {money(detail.r.capital)} · Interés: {money(detail.r.interes)} · Sin movimiento de efectivo.</p>
    <div className="overflow-x-auto max-h-64"><table className="w-full text-sm"><thead className="bg-slate-100"><tr>{['Cuota','Fecha','Antes','Después','Capital','Interés'].map(x=><th key={x} className="p-2 text-left">{x}</th>)}</tr></thead><tbody>{(detail.r.modalidad==='capital'?detail.d.corrida:detail.d.pagos).map(x=><tr key={x.id_pago} className="border-t"><td className="p-2">#{x.numero_pago}{x.devengado?' · exigible':''}</td><td>{date(x.fecha)}</td>{['antes','despues','capital','interes'].map(k=><td key={k}>{money(x[k])}</td>)}</tr>)}</tbody></table></div>
