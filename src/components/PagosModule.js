@@ -1,3 +1,4 @@
+import CompensacionAhorroModal, {etiquetaPago} from './CompensacionAhorroModal';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/PagosModule.js
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
@@ -102,7 +103,7 @@ function filtrosTarjetasPagos(now = new Date()) {
   return {
     pendientes: [['fecha_programada','eq.'+hoy],['estatus','eq.pendiente']],
     proximos: [['fecha_programada','gte.'+manana],['fecha_programada','lte.'+hasta],['estatus','eq.pendiente']],
-    recibidos: [['fecha_pago','eq.'+hoy],['estatus','eq.pagado']],
+    recibidos: [['fecha_pago','eq.'+hoy],['estatus','eq.pagado'],['or','(forma_pago.is.null,forma_pago.neq.Saldo de ahorro)']],
     vencidos: [['fecha_programada','lt.'+hoy],['estatus','eq.pendiente']],
   };
 }
@@ -121,7 +122,7 @@ async function cargarFilasTarjeta(filtros, signal) {
   for (;;) {
     const params = new URLSearchParams([
       ...filtros,
-      ['select','id_pago,id_prestamo,id_socio,numero_pago,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,forma_pago,estatus'],
+      ['select','id_pago,id_prestamo,id_socio,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,forma_pago,estatus'],
       ['order','id_pago.asc'], ['limit','500'],
     ]);
     if (ultimo !== null) params.append('id_pago','gt.'+ultimo);
@@ -194,7 +195,7 @@ const DetalleTarjetaPagos = ({ tipo, filas, cargando, error, cerrar }) => {
                 <tbody>{filas.map(pago=>(
                   <tr key={pago.id_pago} className="border-b border-slate-100">
                     <td className="px-3 py-3"><p className="font-medium text-slate-900">{nombreSocioTarjeta(pago)}</p><p className="text-xs text-slate-500">Socio #{pago.id_socio ?? '—'}</p></td>
-                    <td className="px-3 py-3">#{pago.id_prestamo} / #{pago.numero_pago}</td>
+                    <td className="px-3 py-3">#{pago.id_prestamo} / #{etiquetaPago(pago)}</td>
                     <td className="px-3 py-3">{tarjeta.pagado
                       ? (pago.fecha_hora_pago ? fmtFechaHoraLarga(pago.fecha_hora_pago) : fmtLongDate(pago.fecha_pago))
                       : fmtLongDate(pago.fecha_programada)}</td>
@@ -304,6 +305,7 @@ const [detalleVencidoAbierto, setDetalleVencidoAbierto] =
   const [buscarSocioTerm, setBuscarSocioTerm] = useState('');
   const [sugSocios, setSugSocios] = useState([]);
   const [socioSel, setSocioSel] = useState(null);
+  const [comp,setComp]=useState(null);
   const buscarSocioRef = useRef(null);
 
   const [prestamosSocio, setPrestamosSocio] = useState([]);
@@ -374,14 +376,14 @@ const [ordenHistorial, setOrdenHistorial] = useState({
   const isPrestamoLiquidado = async (id_prestamo) => {
     try {
       const totalResp = await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&select=count`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&clase_pago=eq.cuota&select=count`,
         { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', 'Range-Unit': 'items', Range: '0-0' } }
       );
       const totalRange = totalResp.headers.get('content-range') || '0/0';
       const total = parseInt(totalRange.split('/')[1], 10) || 0;
 
       const pagadosResp = await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&estatus=eq.pagado&select=count`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&estatus=eq.pagado&clase_pago=eq.cuota&select=count`,
         { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', 'Range-Unit': 'items', Range: '0-0' } }
       );
       const pagadosRange = pagadosResp.headers.get('content-range') || '0/0';
@@ -516,7 +518,7 @@ const abrirHistorialPagosSocio = async () => {
     const pagosRes = await fetch(
       `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=in.(${prestamosIds.join(
         ','
-      )})&estatus=eq.pagado&select=id_pago,id_prestamo,numero_pago,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,forma_pago,nota,estatus&order=fecha_hora_pago.desc`,
+      )})&estatus=eq.pagado&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,forma_pago,nota,estatus&order=fecha_hora_pago.desc`,
       {
         headers: {
           apikey: SUPABASE_ANON_KEY,
@@ -593,7 +595,7 @@ const abrirHistorialPagosSocio = async () => {
     if (!prestamoSel) return;
     const [rp, rmeta] = await Promise.all([
       fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamoSel.id_prestamo}&select=id_pago,numero_pago,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota&order=numero_pago.asc`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamoSel.id_prestamo}&select=id_pago,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota&order=numero_pago.asc`,
         { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
       ),
       fetch(
@@ -680,7 +682,7 @@ const pagarDesdeVencidos = (pago) => {
       alert('Indique el monto de la multa por hoja.');
       return;
     }
-    try { calcularBasePago(montoIngresado, prestamoMeta); }
+    try { calcularBasePago(montoIngresado, prestamoMeta, pagoTarget); }
     catch (error) { alert(error.message); return; }
     setShowConfirm(true);
   };
@@ -857,6 +859,8 @@ const pagosVencidosAgrupados = useMemo(() => {
 }, [pagosVencidosList]);
   return (
     <div className="p-6 space-y-6">
+      {comp&&socioSel&&<CompensacionAhorroModal socio={socioSel} prestamoInicial={comp.loan} montoInicial={comp.monto}
+        alCerrar={()=>setComp(null)} alAplicar={()=>{refrescarTarjetas();setShowMontoModal(false);setShowPagoModal(false);verPrestamos();}}/>}
       {/* Encabezado y tarjetas de pagos */}
       <div className="flex items-center justify-between">
         <div>
@@ -894,6 +898,7 @@ const pagosVencidosAgrupados = useMemo(() => {
             <div className="w-10 h-10 bg-green-100 rounded-xl flex items-center justify-center"><span className="text-green-600">💵</span></div>
             <div>
               <h3 className="font-semibold text-slate-900">Total recibido hoy</h3>
+              <p className="text-xs text-slate-500">Sin compensaciones de ahorro</p>
               <p className="text-2xl font-bold text-green-600">{loading || dashError ? '—' : fmtMoney(recibidosHoyMonto)}</p>
               <p className="text-sm text-slate-600">{loading || dashError ? '—' : recibidosHoyCount} pagos</p>
             </div>
@@ -996,6 +1001,7 @@ const pagosVencidosAgrupados = useMemo(() => {
   >
     Ver Préstamos
   </button>
+  <button type="button" disabled={!socioSel} onClick={()=>setComp({loan:prestamoSel?.id_prestamo})} className="px-4 py-2 rounded-xl bg-teal-700 text-white disabled:opacity-40">Aplicar ahorro a deuda</button>
 
   <button
     type="button"
@@ -1629,7 +1635,7 @@ const pagosVencidosAgrupados = useMemo(() => {
             <div>
               <p className="text-xs text-slate-500">Pago</p>
               <p className="font-bold text-slate-900">
-                #{row.numero_pago}
+                #{etiquetaPago(row)}
               </p>
             </div>
 
@@ -1768,7 +1774,7 @@ const pagosVencidosAgrupados = useMemo(() => {
               className="border-b border-slate-100"
             >
               <td className="py-2 px-3">
-                {row.numero_pago}
+                {etiquetaPago(row)}
               </td>
 
               <td className="py-2 px-3">
@@ -1886,6 +1892,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                     Transferencia
                   </label>
                 </div>
+                <button type="button" className="mt-2 text-sm font-semibold text-teal-700 underline" onClick={()=>setComp({loan:prestamoSel?.id_prestamo,monto:montoIngresado})}>Pagar con saldo de ahorro</button>
                 {formaPagoError && <p className="text-red-600 text-sm mt-1">{formaPagoError}</p>}
               </div>
 
@@ -1954,7 +1961,7 @@ const pagosVencidosAgrupados = useMemo(() => {
 
       {/* DISTRIBUCIÓN Y CONFIRMACIÓN FINAL */}
       {showConfirm && (
-        <DistribuirPagoIntereses monto={montoIngresado} prestamo={prestamoMeta}
+        <DistribuirPagoIntereses monto={montoIngresado} prestamo={prestamoMeta} cuota={pagoTarget}
           onCancelar={() => setShowConfirm(false)} onConfirmar={confirmarAplicacionPago}
           guardando={saving} />
       )}
@@ -2124,7 +2131,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                           </p>
 
                           <p className="font-bold text-slate-900">
-                            #{pago.numero_pago}
+                            #{etiquetaPago(pago)}
                           </p>
                         </div>
                       </div>
@@ -2297,7 +2304,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                           </td>
 
                           <td className="py-3 px-3">
-                            #{pago.numero_pago}
+                            #{etiquetaPago(pago)}
                           </td>
 
                           <td className="py-3 px-3">
