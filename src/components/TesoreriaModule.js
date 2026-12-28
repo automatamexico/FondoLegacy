@@ -228,7 +228,7 @@ export default function TesoreriaModule({categoriaInicial=''}) {
     </section>
     {error&&<p role="alert" className="text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">No se pudo consultar los saldos. {error}</p>}
     {notice&&<div role="status" className="bg-blue-50 border border-blue-200 p-3 rounded-xl text-blue-900 flex items-center justify-between gap-2"><span>{notice}</span><button onClick={()=>setNotice('')} className="text-xl" type="button" aria-label="Cerrar aviso">×</button></div>}
-    <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+    <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
       {BOLSAS.map(b=>{
         const s=saldos?.find(r=>r.categoria===b.id);
         return <button type="button" key={b.id} onClick={()=>elegirBolsa(b.id)}
@@ -236,7 +236,7 @@ export default function TesoreriaModule({categoriaInicial=''}) {
           <div className="flex justify-between gap-2 items-center"><h2 className="font-semibold">{b.nombre}</h2><span className="text-xl" aria-hidden="true">{b.icono}</span></div>
           <p className="text-xs mt-3">Saldo disponible</p><p className="text-2xl font-bold tabular-nums break-words">{loading?'…':moneda(s?.saldo)}</p>
           <div className="border-t border-current/20 mt-3 pt-3 space-y-1 text-xs">
-            <div className="flex justify-between gap-2"><span>Interés distribuido</span><b>{moneda(s?.distribuido)}</b></div>
+            <div className="flex justify-between gap-2"><span>{b.cobro?'Recaudado acumulado':'Interés distribuido'}</span><b>{moneda(b.cobro?s?.recaudado:s?.distribuido)}</b></div>
             <div className="flex justify-between gap-2"><span>Otras entradas</span><b>{moneda(s?.otras_entradas)}</b></div>
             <div className="flex justify-between gap-2"><span>Salidas</span><b>{moneda(s?.salidas)}</b></div>
             {b.id==='inversiones'&&<div className="flex justify-between gap-2"><span>Capital invertido pendiente</span><b>{moneda(s?.capital_invertido)}</b></div>}
