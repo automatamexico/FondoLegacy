@@ -23,7 +23,7 @@ const numeroSeguro = (n) => {
   if (!Number.isSafeInteger(numero) || n > 999999999999999n) throw new Error('El importe supera el máximo permitido.');
   return numero;
 };
-export function calcularBasePago(monto, prestamo) {
+export function calcularBasePago(monto, prestamo, cuota) {
   if (!prestamo) throw new Error('No se encontró la información del préstamo.');
   const pago = decimalExacto(monto);
   if (pago.n <= 0n || (pago.n * 100n) % pago.d !== 0n) throw new Error('Indica un monto válido, con máximo dos decimales.');
@@ -33,7 +33,8 @@ export function calcularBasePago(monto, prestamo) {
   // Misma fórmula de ambos módulos: interés por periodo = principal * tasa / 100.
   // Trabajar en centavos evita modificar el capital por errores de coma flotante.
   const interesPeriodo = redondearDivision(principal.n * tasa.n, principal.d * tasa.d);
-  const interes = numeroSeguro(interesPeriodo < BigInt(total) ? interesPeriodo : BigInt(total));
+  const previsto = cuota?.interes_programado==null ? interesPeriodo : (()=>{const p=decimalExacto(cuota.interes_programado);return redondearDivision(p.n*100n,p.d);})();
+  const interes = numeroSeguro(previsto < BigInt(total) ? previsto : BigInt(total));
   return { total, interes, capital: total - interes };
 }
 
@@ -85,12 +86,12 @@ export async function registrarPagoDistribuido({ idPago, idPrestamo, distribucio
   return data;
 }
 
-export default function DistribuirPagoIntereses({ monto, prestamo, onCancelar, onConfirmar, guardando }) {
+export default function DistribuirPagoIntereses({ monto, prestamo, cuota, onCancelar, onConfirmar, guardando }) {
   const [seleccion, setSeleccion] = useState({});
   const [porcentajes, setPorcentajes] = useState({});
   let base = null, reparto = null, error = '';
   try {
-    base = calcularBasePago(monto, prestamo);
+    base = calcularBasePago(monto, prestamo, cuota);
     reparto = calcularDistribucion(base, seleccion, porcentajes);
   } catch (e) { error = e.message; }
   return (
