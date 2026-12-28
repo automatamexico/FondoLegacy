@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabaseConfig';
+import { consultarSaldos } from '../lib/tesoreria';
 
 // Las cifras y los detalles se calculan desde las mismas filas, sin truncarlas por el límite del API.
 const PAGE_SIZE = 20;
@@ -271,7 +272,7 @@ async function leerAfiliaciones(signal) {
 }
 async function cargarDashboard(signal) {
   const hoy = hoyMexico();
-  const [socios,ahorros,prestamos,pagos,resultadoAfiliaciones] = await Promise.all([
+  const [socios,ahorros,prestamos,pagos,resultadoAfiliaciones,resultadoTesoreria] = await Promise.all([
     leerTodo('socios','id_socio','id_socio,nombre,apellido_paterno,apellido_materno,miembro_desde,estatus',signal),
     leerTodo('ahorros','id_ahorro','id_ahorro,ahorro_aportado',signal),
     leerTodo('prestamos','id_prestamo','id_prestamo,id_socio,numero_prestamo_socio,estatus,eliminado,monto_solicitado,fecha_solicitud',signal),
@@ -281,12 +282,18 @@ async function cargarDashboard(signal) {
     leerAfiliaciones(signal).then(filas=>({filas,error:''})).catch(e=>{
       if (e.name === 'AbortError') throw e;
       return {filas:null,error:e.message || 'No se pudo consultar el historial de afiliaciones.'};
+    }),
+    consultarSaldos(signal).then(filas=>({filas,error:''})).catch(e=>{
+      if(e.name==='AbortError')throw e;
+      return {filas:null,error:'No se pudieron verificar los saldos de Tesorería Interna.'};
     })
   ]);
   const resultado = calcularDashboard({
     socios,ahorros,prestamos,pagos,afiliaciones:resultadoAfiliaciones.filas
   },hoy);
   if (resultadoAfiliaciones.error) resultado.errorRenovaciones = resultadoAfiliaciones.error;
+  resultado.saldosTesoreria=resultadoTesoreria.filas;
+  resultado.errorTesoreria=resultadoTesoreria.error;
   return resultado;
 }
 const DETALLES = {
@@ -466,6 +473,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
     const timer=setInterval(visible,60000);
     window.addEventListener('focus',visible);
     window.addEventListener('legacy:pago-registrado',actualizar);
+    window.addEventListener('legacy:tesoreria-actualizada',actualizar);
     document.addEventListener('visibilitychange',visible);
     return ()=>{
       activo=false;
@@ -473,6 +481,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       clearInterval(timer);
       window.removeEventListener('focus',visible);
       window.removeEventListener('legacy:pago-registrado',actualizar);
+      window.removeEventListener('legacy:tesoreria-actualizada',actualizar);
       document.removeEventListener('visibilitychange',visible);
     };
   },[revision]);
@@ -487,6 +496,11 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       cerrarDetalle();
       onNavigate(modulo);
     }
+  };
+  const saldoTesoreria = categoria => datos?.saldosTesoreria?.find(x=>x.categoria===categoria)?.saldo;
+  const verSaldoTesoreria = categoria => saldoTesoreria(categoria)==null?'—':formatCurrency(saldoTesoreria(categoria));
+  const abrirTesoreria=categoria=>{
+    if(typeof onNavigate==='function' && (!canNavigate||canNavigate('tesoreria'))) onNavigate('tesoreria',categoria);
   };
   const dashboardCards = [
     {
@@ -585,8 +599,9 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
     },
     {
       title: 'Sobres',
-      value: formatCurrency(stats.sobres),
-      nota: 'Acumulado de intereses distribuidos',
+      tesoreria: 'sobres',
+      value: verSaldoTesoreria('sobres'),
+      nota: saldoTesoreria('sobres')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
         <svg className="w-8 h-8 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h18v14H3V7zm0 0l9 7 9-7M5 7V3h14v4" />
@@ -597,8 +612,9 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
     },
     {
       title: 'Inversiones',
-      value: formatCurrency(stats.inversiones),
-      nota: 'Acumulado de intereses distribuidos',
+      tesoreria: 'inversiones',
+      value: verSaldoTesoreria('inversiones'),
+      nota: saldoTesoreria('inversiones')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
         <svg className="w-8 h-8 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 19h18M4 15l5-5 4 4 7-9m-5 0h5v5" />
@@ -609,8 +625,9 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
     },
     {
       title: 'Gastos generales',
-      value: formatCurrency(stats.gastosGenerales),
-      nota: 'Acumulado de intereses distribuidos',
+      tesoreria: 'gastos_generales',
+      value: verSaldoTesoreria('gastos_generales'),
+      nota: saldoTesoreria('gastos_generales')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
         <svg className="w-8 h-8 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 3h12v18l-3-2-3 2-3-2-3 2V3zm3 5h6m-6 4h6m-6 4h4" />
@@ -621,8 +638,9 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
     },
     {
       title: 'Sueldos',
-      value: formatCurrency(stats.sueldos),
-      nota: 'Acumulado de intereses distribuidos',
+      tesoreria: 'sueldos',
+      value: verSaldoTesoreria('sueldos'),
+      nota: saldoTesoreria('sueldos')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
         <svg className="w-8 h-8 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h18v14H3V7zm5 0V4h8v3M3 13h18M10 13v2h4v-2" />
@@ -666,6 +684,9 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
                 className="bg-white border border-amber-200 rounded-lg px-3 py-2 disabled:opacity-50">Reintentar</button>
             </div>
           )}
+          {datos.errorTesoreria && <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3 text-sm" role="alert">
+            {datos.errorTesoreria} Los demás indicadores se mantienen disponibles.
+          </div>}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             {dashboardCards.map(card=>{
               const contenido = (
@@ -677,11 +698,13 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
                   <p className={'text-3xl xl:text-4xl font-bold tabular-nums break-words '+card.textColor}>{card.value}</p>
                   {card.nota && <p className={'mt-2 text-xs '+card.textColor}>{card.nota}</p>}
                   {card.detalle && <p className={'mt-3 text-sm font-semibold '+card.textColor}>Ver listado →</p>}
+                  {card.tesoreria && typeof onNavigate==='function' && (!canNavigate||canNavigate('tesoreria')) && <p className={'mt-3 text-sm font-semibold '+card.textColor}>Ver movimientos →</p>}
                 </>
               );
               const clases='relative '+card.bgColor+' rounded-2xl shadow-lg p-6 min-w-0';
-              return card.detalle ? (
-                <button type="button" key={card.title} onClick={()=>setDetalle(card.detalle)}
+              const tesoreriaNavegable=card.tesoreria && typeof onNavigate==='function' && (!canNavigate||canNavigate('tesoreria'));
+              return card.detalle || tesoreriaNavegable ? (
+                <button type="button" key={card.title} onClick={()=>tesoreriaNavegable?abrirTesoreria(card.tesoreria):setDetalle(card.detalle)}
                   className={clases+' text-left hover:-translate-y-1 hover:shadow-xl transition focus:outline-none focus:ring-2 focus:ring-blue-500'}>
                   {contenido}
                 </button>
@@ -698,4 +721,5 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
 };
 
 export default DashboardMain;
+
 
