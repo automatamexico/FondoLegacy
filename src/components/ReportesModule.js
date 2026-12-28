@@ -1,4 +1,4 @@
-import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, origenConFolio, origenPago, resumenCompensaciones, sinMovimientoComp, fechaMovimientoPago } from '../utils/foliosPagos';
+import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, origenConFolio, origenPago, resumenCompensaciones, sinMovimientoComp, fechaMovimientoPago, conciliarPrestamo, pagoRealizado, cuotaPendiente, sumaMoneda } from '../utils/foliosPagos';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/ReportesModule.js
 import React, { useEffect, useMemo, useState } from 'react';
@@ -229,7 +229,7 @@ export default function ReportesModule() {
         const montoPrestamo = getMontoPrestamo(prest);
         const fechaPrestamo = getFechaPrestamo(prest);
 
-        let saldo = montoPrestamo;
+        let saldo = Math.round(montoPrestamo*100);
         let totalPagadoAcum = 0;
 
         const pagosDeEste = ordenarControl(pagosByPrestamo.get(prestamoId) || []);
@@ -246,12 +246,13 @@ export default function ReportesModule() {
           continue;
         }
 
+        if(!prest.eliminado&&['activo','liquidado'].includes(String(prest.estatus).toLowerCase())&&conciliarPrestamo(prest,pagosDeEste.filter(pagoRealizado),pagosDeEste.filter(cuotaPendiente)).estado!=='ok') throw new Error('Préstamo #'+prestamoId+' pendiente de conciliación.');
         pagosDeEste.forEach((pg) => {
           const abonoCap = Number(pg.capital_pagado || 0);
           const montoPagado = Number(pg.monto_pagado || 0);
 
-          totalPagadoAcum += montoPagado;
-          saldo = Math.max(0, saldo - abonoCap);
+          totalPagadoAcum += Math.round(montoPagado*100);
+          saldo -= Math.round(abonoCap*100);
 
           outRows.push({
             no: etiquetaControl(pg),
@@ -259,8 +260,8 @@ export default function ReportesModule() {
             prestamo: fmtMoney(montoPrestamo),
             fechaAbono: fmtFechaLarga(pg.fecha_pago),
             abonoCapital: fmtMoney(abonoCap),
-            saldo: fmtMoney(saldo),
-            totalPagado: fmtMoney(totalPagadoAcum),
+            saldo: fmtMoney(saldo/100),
+            totalPagado: fmtMoney(totalPagadoAcum/100),
             origen: origenConFolio(pg), compensacion: esCompensacionPago(pg)
           });
         });
@@ -341,10 +342,10 @@ export default function ReportesModule() {
       const pagoLiquidado = (pago) =>
         String(pago.estatus || '').toLowerCase() === 'pagado' || Number(pago.monto_pagado || 0) > 0;
 
-      // Mantiene la misma lógica de interés periódico usada al registrar pagos en el módulo.
-      const tasaPorPeriodo = Number(prestamo.interes || 0) / 100;
-      const interesEstimado = montoSolicitado * tasaPorPeriodo;
-      let saldo = montoSolicitado;
+      // Un control de préstamo no puede ocultar un descuadre ni estimar intereses.
+      const conciliacion=conciliarPrestamo(prestamo,pagosPrestamo.filter(pagoRealizado),pagosPrestamo.filter(cuotaPendiente));
+      if(conciliacion.estado!=='ok') throw new Error('El préstamo no está conciliado al centavo. No se puede emitir el control de préstamo.');
+      let saldoCentavos=Math.round(montoSolicitado*100);
 
       // La plantilla ya contiene 26 renglones; se agregan los necesarios conservando el estilo.
       const filasDisponibles = 26;
@@ -379,18 +380,13 @@ export default function ReportesModule() {
         const rowNumber = 7 + index;
         const pagado = pagoLiquidado(pago);
         const montoProgramado = Number(pago.monto_pago || 0);
-        const capitalEsperado = Math.max(0, montoProgramado - Number(pago.interes_programado ?? interesEstimado));
-        const abonoCapital = Math.min(
-          saldo,
-          Math.max(0, pagado && pago.capital_pagado != null
-            ? Number(pago.capital_pagado)
-            : capitalEsperado)
-        );
-        const montoEnHoja = pagado && pago.monto_pagado != null
-          ? Number(pago.monto_pagado)
-          : montoProgramado;
-
-        saldo = Math.max(0, saldo - abonoCapital);
+        const abonoCentavos=pagado?Math.round(Number(pago.capital_pagado)*100):
+          Math.round(montoProgramado*100)-Math.round(Number(pago.interes_programado)*100);
+        if(abonoCentavos<0||abonoCentavos>saldoCentavos) throw new Error('Descuadre de capital en cuota '+pago.numero_pago);
+        const abonoCapital=abonoCentavos/100;
+        const montoEnHoja=pagado?Number(pago.monto_pagado):montoProgramado;
+        saldoCentavos-=abonoCentavos;
+        const saldo=saldoCentavos/100;
         sheet.getCell(`A${rowNumber}`).value = etiquetaControl(pago) || index + 1;
 
         sheet.getCell(`B${rowNumber}`).value = fechaExcel(pago.fecha_programada);
@@ -423,6 +419,7 @@ export default function ReportesModule() {
         sheet.getCell(`A${rowNumber}`).numFmt='0';
       });
 
+      if(saldoCentavos!==0) throw new Error('El control de préstamo no cierra en $0.00. No se emitirá el archivo.');
       let lastRow = Math.max(32, 6 + pagosPrestamo.length);
       // Extender bordes de la nueva columna en las filas reservadas de la plantilla.
       for(let r=7+pagosPrestamo.length;r<=lastRow;r++){
@@ -541,7 +538,7 @@ export default function ReportesModule() {
     setLoadingPdf(true);
     try {
       const rows = await cargarFoliosPagos(await leerPagosCompletos(fetch,
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&select=id_pago,id_prestamo,numero_pago,clase_pago,compensacion_id,interes_programado,fecha_programada,fecha_pago,fecha_hora_pago,forma_pago,monto_pago,monto_pagado,capital_pagado,estatus`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&select=id_pago,id_prestamo,numero_pago,clase_pago,compensacion_id,interes_programado,fecha_programada,fecha_pago,fecha_hora_pago,forma_pago,monto_pago,monto_pagado,capital_pagado,interes_pagado,estatus`,
         {apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${SUPABASE_ANON_KEY}`}));
 
       setPagosPdf(rows || []);
@@ -553,9 +550,9 @@ export default function ReportesModule() {
   };
 
   const totalesPdf = useMemo(() => {
-    const totPagado = pagosPdf.reduce((s, r) => s + Number(r.monto_pagado || 0), 0);
-    const totInteres = pagosPdf.reduce((s, r) => s + Number(r.interes_pagado || 0), 0);
-    const totCapital = pagosPdf.reduce((s, r) => s + Number(r.capital_pagado || 0), 0);
+    const totPagado=sumaMoneda(pagosPdf.filter(pagoRealizado),'monto_pagado');
+    const totInteres=sumaMoneda(pagosPdf.filter(pagoRealizado),'interes_pagado');
+    const totCapital=sumaMoneda(pagosPdf.filter(pagoRealizado),'capital_pagado');
     return { totPagado, totInteres, totCapital };
   }, [pagosPdf]);
 
@@ -571,6 +568,9 @@ export default function ReportesModule() {
   const generarPDF = async () => {
     if (!socioPdf || !prestamoSelPdf || String(prestamoSelPdf.id_socio)!==String(socioPdf.id_socio) || loadingPdf || errPdf || pagosPdf.some(r=>String(r.id_prestamo)!==String(prestamoSelPdf.id_prestamo))) { alert('Selecciona socio y vuelve a cargar la corrida del préstamo.'); return; }
 
+    if(conciliarPrestamo(prestamoSelPdf,pagosPdf.filter(pagoRealizado),pagosPdf.filter(cuotaPendiente)).estado!=='ok'){
+      setErrPdf('El préstamo no está conciliado al centavo. No se puede emitir el PDF.'); return;
+    }
     const doc = new jsPDF({ unit: 'pt', format: 'a4' });
     const primary = '#0ea15a';  // verde solicitado
     const dark = '#0F172A';     // slate-900
@@ -632,7 +632,7 @@ export default function ReportesModule() {
     ];
 
     // Saldo decreciente basado en capital_pagado
-    let saldoCorrida = Number(p.monto_solicitado || 0);
+    let saldoCorrida = Math.round(Number(p.monto_solicitado || 0)*100);
     const rowsPdf = ordenarControl(pagosPdf || []).map(r => {
       const estatus = String(r.estatus || '').toUpperCase();
       const fAbono = r.fecha_programada ? fmtFechaCorta(r.fecha_programada) : '';
@@ -641,8 +641,8 @@ export default function ReportesModule() {
       const firma  = (estatus === 'PAGADO') ? 'VALIDADO' : '';
 
       // restamos solo capital_pagado (abono a capital)
-      const abonoCapital = Number(r.capital_pagado || 0);
-      saldoCorrida = Math.max(0, saldoCorrida - abonoCapital);
+      const abonoCapital = pagoRealizado(r)?Math.round(Number(r.capital_pagado)*100):0;
+      saldoCorrida -= abonoCapital;
 
       return {
         no: etiquetaControl(r),
@@ -652,7 +652,7 @@ export default function ReportesModule() {
         pagado,
         st: esCompensacionPago(r)?origenConFolio(r):estatus+(r.forma_pago?' / '+origenPago(r):''),
         compensacion:esCompensacionPago(r),
-        saldo: fmtMoney(saldoCorrida),
+        saldo: fmtMoney(saldoCorrida/100),
         firma
       };
     });
