@@ -1,5 +1,5 @@
 import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
-import React, { useEffect, useMemo, useState, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState, useRef } from 'react';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY =
@@ -47,10 +47,238 @@ function warn(msg) {
   window.alert(msg);
 }
 
+// El valor interno es un decimal sin símbolos. La parte entera se escribe en
+// pesos (5 -> $5.00, 50 -> $50.00); los centavos se editan después del punto.
+const formatearMontoCaptura = (valor) => {
+  if (valor === '' || valor == null) return '';
+  const texto = String(valor);
+  if (!/^-?\d+(?:\.\d{0,2})?$/.test(texto)) return '';
+  const [entero, decimal = ''] = texto.split('.');
+  return (entero.startsWith('-') ? '-$' : '$') +
+    entero.replace(/^-/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + decimal.padEnd(2, '0');
+};
+
+const interpretarMontoCaptura = (entrada, cursor) => {
+  const texto = entrada.replace(/[$,\s]/g, '');
+  if (!texto) return { valor: '', cursor: 0 };
+  if (!/^\d*\.?\d*$/.test(texto)) return null;
+  const [entero, decimales = ''] = texto.split('.');
+  if (!entero && !/[1-9]/.test(decimales)) {
+    return { valor: '', cursor: 0 };
+  }
+  const pesos = (entero || '0').replace(/^0+(?=\d)/, '');
+  // Límite de seguridad de representación numérica exacta en centavos.
+  if (pesos.length > 13) return null;
+  const valor = pesos + '.' + decimales.slice(0, 2).padEnd(2, '0');
+  const formato = formatearMontoCaptura(valor);
+  const puntoEntrada = entrada.indexOf('.');
+  const puntoFormato = formato.indexOf('.');
+  if (puntoEntrada !== -1 && cursor > puntoEntrada) {
+    const nCentavos = entrada.slice(puntoEntrada + 1, cursor).replace(/\D/g, '').length;
+    return { valor, cursor: puntoFormato + 1 + Math.min(2, nCentavos) };
+  }
+  const digitosDerecha = entrada.slice(cursor, puntoEntrada === -1 ? undefined : puntoEntrada).replace(/\D/g, '').length;
+  let posicion = puntoFormato;
+  let pendientes = digitosDerecha;
+  while (pendientes > 0 && posicion > 1) {
+    posicion--;
+    if (/\d/.test(formato[posicion])) pendientes--;
+  }
+  return { valor, cursor: posicion };
+};
+
+const CampoMontoRetiro = ({ name, valor, onChange, required, disabled }) => {
+  const inputRef = useRef(null);
+  const caretRef = useRef(null);
+  const display = formatearMontoCaptura(valor);
+  useLayoutEffect(() => {
+    if (caretRef.current != null && inputRef.current === document.activeElement) {
+      inputRef.current.setSelectionRange(caretRef.current, caretRef.current);
+    }
+    caretRef.current = null;
+  });
+  const actualizar = (resultado) => {
+    if (!resultado) {
+      if (inputRef.current) inputRef.current.value = display;
+      return;
+    }
+    caretRef.current = resultado.cursor;
+    onChange(resultado.valor);
+    // También reposicionar cuando el valor no cambió (por ejemplo, borrar una coma).
+    if (resultado.valor === String(valor ?? '') && inputRef.current) {
+      inputRef.current.value = display;
+      inputRef.current.setSelectionRange(resultado.cursor, resultado.cursor);
+    }
+  };
+  return (
+    <input ref={inputRef} type="text" inputMode="decimal" id={name} name={name} value={display}
+      autoComplete="off" required={required} disabled={disabled}
+      placeholder="$0.00"
+      onFocus={(e) => {
+        const el = e.currentTarget;
+        const punto = display.indexOf('.');
+        if (punto >= 0 && el.selectionStart === display.length && el.selectionEnd === display.length) {
+          el.setSelectionRange(punto, punto);
+        }
+      }}
+      onKeyDown={(e) => {
+        const el = e.currentTarget;
+        if (e.key === '.' && display && el.selectionStart === el.selectionEnd) {
+          e.preventDefault();
+          const punto = display.indexOf('.') + 1;
+          el.setSelectionRange(punto, punto + 2);
+        } else if (e.key === 'Backspace' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart - 1] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart - 1, el.selectionStart - 1);
+        } else if (e.key === 'Delete' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart + 1, el.selectionStart + 1);
+        }
+      }}
+      onChange={(e) => {
+        const entrada = e.target.value;
+        const cursor = e.target.selectionStart ?? entrada.length;
+        // Teclados móviles pueden insertar el punto antes del que ya muestra la máscara.
+        if (entrada.split('.').length === 3 && display.includes('.')) {
+          const nuevoPunto = display.indexOf('.') + 1;
+          e.target.value = display;
+          e.target.setSelectionRange(nuevoPunto, nuevoPunto + 2);
+          return;
+        }
+        actualizar(interpretarMontoCaptura(entrada, cursor));
+      }}
+      onPaste={(e) => {
+        const texto = e.clipboardData.getData('text').trim();
+        const a = e.currentTarget.selectionStart ?? 0;
+        const b = e.currentTarget.selectionEnd ?? a;
+        if (!/^(?:\$\s*)?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(texto)) {
+          e.preventDefault();
+          return;
+        }
+        // Un importe completo pegado sustituye los ceros/formato previos.
+        if (texto.includes('$') || texto.includes('.') || texto.includes(',') || a === 0 && b === display.length || !display) {
+          e.preventDefault();
+          const resultado = interpretarMontoCaptura(texto, texto.length);
+          if (resultado) {
+            const formatted = formatearMontoCaptura(resultado.valor);
+            actualizar({ ...resultado, cursor: formatted.indexOf('.') < 0 ? 0 : formatted.indexOf('.') });
+          }
+        }
+      }}
+      className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums"
+    />
+  );
+};
+
+function ResponsableRetiro({retiro:r}) {
+  return <div>
+    <p className="font-semibold text-slate-900">{r.actor_usuario==null?'Sin registro previo':(r.actor_nombre||'Nombre no registrado')+' · Admin #'+r.actor_usuario}</p>
+    {r.excepcion!=null&&<p className={r.excepcion?'text-xs font-medium text-amber-700':'text-xs text-emerald-700'}>{r.excepcion?'Excepción autorizada con PIN':'Retiro ordinario'}</p>}
+    {r.excepcion&&<p className="text-xs text-slate-500">Deuda: {fmtMoney(r.deuda_antes)} · Límite: {fmtMoney(r.limite_antes)}</p>}
+  </div>;
+}
+function horaHistorial(v) {
+  const d=parseDBDateToLocal(v);
+  return d&&!Number.isNaN(d.getTime())?d.toLocaleTimeString('es-MX',{timeZone:'America/Mexico_City',hour:'numeric',minute:'2-digit',hour12:true}):'—';
+}
+function HistorialGeneral({inicial,periodos,alCerrar}) {
+  const [borrador,setBorrador]=useState(inicial);
+  const [filtros,setFiltros]=useState(inicial);
+  const [pagina,setPagina]=useState(1);
+  const [respuesta,setRespuesta]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState('');
+  const [errorFechas,setErrorFechas]=useState('');
+  const [revision,setRevision]=useState(0);
+  useEffect(()=>{
+    let vigente=true;
+    const ctrl=new AbortController();
+    setLoading(true);setError('');setRespuesta(null);
+    (async()=>{
+      try{
+        const {data,error}=await supabase.rpc('legacy_retiros_historial',{
+          p_desde:filtros.desde||null,p_hasta:filtros.hasta||null,p_offset:(pagina-1)*20,p_limite:20
+        }).abortSignal(ctrl.signal);
+        if(error)throw new Error(error.message||'No se pudo consultar el historial.');
+        if(!Array.isArray(data?.retiros)||data.monto==null||!Number.isFinite(Number(data.monto))||!Number.isFinite(Number(data.total)))throw new Error('Respuesta inválida del historial.');
+        if(vigente){setRespuesta(data);const max=Math.max(1,Math.ceil(Number(data.total)/20));if(pagina>max)setPagina(max);}
+      }catch(e){if(vigente)setError(e.message||'No se pudo consultar el historial.');}
+      finally{if(vigente)setLoading(false);}
+    })();
+    return()=>{vigente=false;ctrl.abort();};
+  },[filtros,pagina,revision]);
+  const aplicar=(f)=>{
+    if(f.desde&&f.hasta&&f.desde>f.hasta){setErrorFechas('La fecha inicial no puede ser posterior a la final.');return;}
+    setErrorFechas('');setBorrador({...f});setFiltros({...f});setPagina(1);
+  };
+  const paginas=Math.max(1,Math.ceil(Number(respuesta?.total||0)/20));
+  return <div className="fixed inset-0 bg-slate-900/60 z-[70] flex items-center justify-center p-2 md:p-5" role="presentation">
+    <section role="dialog" aria-modal="true" aria-label="Historial de retiros" className="bg-white w-full max-w-6xl max-h-[94vh] overflow-y-auto rounded-2xl shadow-2xl">
+      <header className="flex items-start justify-between gap-3 p-4 md:p-5 border-b">
+        <div><h2 className="text-lg md:text-xl font-bold text-slate-900">Historial de retiros</h2><p className="text-sm text-slate-500">Todos los socios · consulta por fecha o rango.</p></div>
+        <button type="button" onClick={alCerrar} className="px-3 py-2 border rounded-xl text-sm">Cerrar</button>
+      </header>
+      <div className="p-4 md:p-5 space-y-4">
+        <div className="flex flex-wrap gap-2">
+          {['dia','semana','mes'].map((k,i)=>{
+            const p=periodos?.[k];return <button key={k} disabled={!p} type="button"
+              className="px-3 py-2 border rounded-lg text-sm hover:bg-slate-50 disabled:opacity-40"
+              onClick={()=>aplicar({desde:p.desde,hasta:p.hasta})}>{['Hoy','Esta semana','Este mes'][i]}</button>;
+          })}
+          <button type="button" className="px-3 py-2 border rounded-lg text-sm hover:bg-slate-50" onClick={()=>aplicar({desde:'',hasta:''})}>Todas las fechas</button>
+        </div>
+        <form onSubmit={e=>{e.preventDefault();aplicar(borrador);}} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <label className="space-y-1 text-sm font-medium text-slate-700">Desde
+            <input type="date" value={borrador.desde} onChange={e=>setBorrador(f=>({...f,desde:e.target.value}))} className="block w-full px-3 py-2 border rounded-xl bg-white"/>
+          </label>
+          <label className="space-y-1 text-sm font-medium text-slate-700">Hasta
+            <input type="date" value={borrador.hasta} onChange={e=>setBorrador(f=>({...f,hasta:e.target.value}))} className="block w-full px-3 py-2 border rounded-xl bg-white"/>
+          </label>
+          <button type="submit" className="px-4 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700">Buscar retiros</button>
+        </form>
+        {errorFechas&&<p className="text-sm text-red-700" role="alert">{errorFechas}</p>}
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div><p className="text-xs text-emerald-800">Total del periodo consultado</p>
+            <p className="text-xl font-bold text-emerald-800 tabular-nums">{loading?'…':respuesta?fmtMoney(respuesta.monto):'—'}</p></div>
+          <div className="text-sm text-emerald-900">{respuesta?Number(respuesta.total)+' retiro(s)':'—'}<p className="text-xs">{filtros.desde||'Inicio'} — {filtros.hasta||'Sin fecha final'}</p></div>
+        </div>
+        {loading?<p className="p-4 text-center text-slate-500">Cargando historial…</p>:error?<p className="text-sm text-red-700 p-3 bg-red-50 rounded-lg" role="alert">{error} <button type="button" className="underline ml-2" onClick={()=>setRevision(v=>v+1)}>Reintentar</button></p>:respuesta?.retiros.length===0?<p className="p-4 text-center text-slate-500">No se encontraron retiros en este periodo.</p>:respuesta&&<>
+          <div className="overflow-x-auto hidden md:block">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50"><tr>{['Fecha / folio','Socio','Monto retirado','Forma de retiro','Responsable / autorización','Nota'].map(h=><th key={h} className="px-3 py-3 font-semibold whitespace-nowrap">{h}</th>)}</tr></thead>
+              <tbody>{respuesta.retiros.map(r=><tr key={r.id_retiro} className="border-b border-slate-100">
+                <td className="px-3 py-3 whitespace-nowrap">{fmtFechaLarga(r.fecha_retiro)}<p className="text-xs text-slate-500">#{r.id_retiro} · {horaHistorial(r.fecha_hora)}</p></td>
+                <td className="px-3 py-3 min-w-[150px]"><p className="font-medium">{r.socio_nombre}</p><p className="text-xs text-slate-500">Socio #{r.id_socio}</p></td>
+                <td className="px-3 py-3 font-semibold text-blue-700 tabular-nums">{fmtMoney(r.monto_retirado)}</td>
+                <td className="px-3 py-3">{r.forma_retiro||'—'}</td>
+                <td className="px-3 py-3 min-w-[170px]"><ResponsableRetiro retiro={r}/></td>
+                <td className="px-3 py-3 min-w-[120px] break-words">{r.nota||'—'}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <div className="md:hidden space-y-3">{respuesta.retiros.map(r=><article key={r.id_retiro} className="rounded-xl border border-slate-200 p-3 text-sm space-y-2">
+            <div className="flex justify-between gap-2"><div><p className="font-semibold">{r.socio_nombre}</p><p className="text-xs text-slate-500">Socio #{r.id_socio} · Retiro #{r.id_retiro}</p></div><strong className="text-blue-700 text-base">{fmtMoney(r.monto_retirado)}</strong></div>
+            <p>{fmtFechaLarga(r.fecha_retiro)} · {horaHistorial(r.fecha_hora)} · {r.forma_retiro||'—'}</p>
+            <div className="border-t pt-2"><p className="text-xs text-slate-500">Responsable</p><ResponsableRetiro retiro={r}/></div>
+            {r.nota&&<p className="text-xs text-slate-600 break-words">{r.nota}</p>}
+          </article>)}</div>
+          <div className="flex flex-wrap gap-3 justify-between items-center text-sm text-slate-600">
+            <span>{Number(respuesta.total)} registros · Página {pagina} de {paginas}</span>
+            <div className="flex gap-2">
+              <button type="button" disabled={pagina<=1||loading} className="px-3 py-2 border rounded-lg disabled:opacity-40" onClick={()=>setPagina(v=>v-1)}>Anterior</button>
+              <button type="button" disabled={pagina>=paginas||loading} className="px-3 py-2 border rounded-lg disabled:opacity-40" onClick={()=>setPagina(v=>v+1)}>Siguiente</button>
+            </div>
+          </div>
+        </>}
+      </div>
+    </section>
+  </div>;
+}
+
 const RetirosModule = () => {
   // --------- tarjetas superiores ----------
-  const [retirosHoyCount, setRetirosHoyCount] = useState(0);
-  const [retirosHoyMonto, setRetirosHoyMonto] = useState(0);
+  const [periodos, setPeriodos] = useState(null);
+  const [historialGlobal, setHistorialGlobal] = useState(null);
   const [loadingTop, setLoadingTop] = useState(true);
 
   // --------- búsqueda de socio ----------
@@ -99,15 +327,17 @@ const ahorroDisponible = useMemo(
   const paginas = Math.max(1,Math.ceil(totalRetiros/20));
 
   // =================== datos de Supabase ===================
-  const cargarDia = async () => {
-    setLoadingTop(true); setErrorTop('');
+  const cargarPeriodos = async () => {
+    setLoadingTop(true);setErrorTop('');
     try {
-      const {data,error}=await supabase.rpc('legacy_retiros_dia');
-      if(error || !data || !Number.isFinite(Number(data.monto))) throw new Error('No se pudo consultar el total del día.');
-      setRetirosHoyCount(Number(data.cantidad));setRetirosHoyMonto(Number(data.monto));
-    }catch(e){setErrorTop(e.message);}finally{setLoadingTop(false);}
+      const {data,error}=await supabase.rpc('legacy_retiros_periodos');
+      if(error)throw new Error(error.message||'No se pudieron consultar los acumulados.');
+      if(!data||!['dia','semana','mes'].every(k=>data[k]&&data[k].monto!=null&&Number.isFinite(Number(data[k].monto))&&Number.isFinite(Number(data[k].cantidad))&&data[k].desde&&data[k].hasta))
+        throw new Error('No se pudieron verificar los acumulados.');
+      setPeriodos(data);
+    }catch(e){setPeriodos(null);setErrorTop(e.message);}finally{setLoadingTop(false);}
   };
-  useEffect(()=>{ cargarDia(); },[]);
+  useEffect(()=>{cargarPeriodos();},[]);
 
   // Búsqueda existente, con descarte de respuestas anteriores.
   useEffect(() => {
@@ -219,7 +449,7 @@ const ahorroDisponible = useMemo(
       if(r.id_retiro==null){setIncierto(true);throw new Error('No se pudo confirmar el retiro. Reintenta con la misma solicitud.');}
       setShowConfirmModal(false);setShowMontoModal(false);setShowResumenModal(false);
       setPinAdmin('');setSolicitudRetiro(null);setIncierto(false);
-      await Promise.all([cargarDetalle(datos.id_socio),cargarDia()]);
+      await Promise.all([cargarDetalle(datos.id_socio),cargarPeriodos()]);
       warn('Retiro aplicado correctamente. Folio #'+r.id_retiro);
     }catch(e){
       setPinAdmin('');setErrorConfirmacion(e.message||'No se pudo aplicar el retiro.');
@@ -230,34 +460,46 @@ const ahorroDisponible = useMemo(
   return (
     <div className="p-6 space-y-6">
       {/* Título y tarjeta superior */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-slate-900 mb-2">Retiros</h2>
           <p className="text-slate-600">Gestiona retiros sobre los ahorros de los socios</p>
         </div>
+        <button type="button" className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium"
+          onClick={()=>setHistorialGlobal({desde:periodos?.mes?.desde||'',hasta:periodos?.mes?.hasta||''})}>📅 Historial de retiros</button>
       </div>
 
-      {/* Tarjeta informativa: Retiros del día */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white rounded-2xl border border-slate-200 p-6">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 bg-blue-100 rounded-xl flex items-center justify-center">
-              <span className="text-blue-600">🏧</span>
+      {/* Acumulados generales de todos los socios */}
+      {errorTop&&<div role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl p-3 flex flex-wrap justify-between gap-2">
+        <span>{errorTop}</span><button type="button" className="font-semibold underline" onClick={cargarPeriodos}>Reintentar</button>
+      </div>}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {[
+          {id:'dia',titulo:'Retiros del día',icono:'🏧',color:'text-blue-700',fondo:'bg-blue-100'},
+          {id:'semana',titulo:'Retiros de la semana',icono:'📅',color:'text-emerald-700',fondo:'bg-emerald-100'},
+          {id:'mes',titulo:'Retiros del mes',icono:'🗓️',color:'text-indigo-700',fondo:'bg-indigo-100'}
+        ].map(item=>{
+          const p=periodos?.[item.id];
+          return <button type="button" key={item.id} disabled={loadingTop||!p}
+            className="bg-white text-left rounded-2xl border border-slate-200 p-5 hover:shadow-md hover:border-slate-300 transition disabled:opacity-70"
+            onClick={()=>setHistorialGlobal({desde:p.desde,hasta:p.hasta})}>
+            <div className="flex items-center gap-3">
+              <div className={'w-10 h-10 shrink-0 rounded-xl flex items-center justify-center '+item.fondo}>{item.icono}</div>
+              <div className="min-w-0">
+                <h3 className="font-semibold text-slate-900">{item.titulo}</h3>
+                <p className={'text-2xl font-bold tabular-nums '+item.color}>{loadingTop?'…':p?fmtMoney(p.monto):'—'}</p>
+                <p className="text-sm text-slate-600">{p&&!loadingTop?Number(p.cantidad)+' retiro(s)':' '}</p>
+              </div>
             </div>
-            <div>
-              <h3 className="font-semibold text-slate-900">Retiros del día</h3>
-              {errorTop ? <p className="text-red-700 text-sm">{errorTop}</p> : loadingTop ? (
-                <p className="text-slate-500 text-sm">Cargando…</p>
-              ) : (
-                <>
-                  <p className="text-2xl font-bold text-blue-700">{fmtMoney(retirosHoyMonto)}</p>
-                  <p className="text-slate-600 text-sm">{retirosHoyCount} retiro(s)</p>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
+            {p&&!loadingTop&&<div className="flex flex-wrap items-center justify-between gap-2 mt-3 border-t border-slate-100 pt-2 text-xs">
+              <span className="text-slate-500">{p.desde===p.hasta?fmtFechaLarga(p.desde):p.desde.split('-').reverse().join('/')+' – '+p.hasta.split('-').reverse().join('/')}</span>
+              <span className={'font-semibold '+item.color}>Ver retiros →</span>
+            </div>}
+          </button>;
+        })}
       </div>
+      {historialGlobal&&<HistorialGeneral inicial={historialGlobal} periodos={periodos}
+        alCerrar={()=>setHistorialGlobal(null)}/>}
 
       {/* Búsqueda de socio */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6">
@@ -466,7 +708,7 @@ const ahorroDisponible = useMemo(
 
           <div className="border-t border-slate-200 pt-2">
             <p className="text-xs text-slate-500">Responsable</p>
-            <p className="text-sm font-semibold text-slate-900">{r.actor_usuario==null?'Sin registro previo':r.actor_nombre+' · Admin #'+r.actor_usuario}</p>
+            <p className="text-sm font-semibold text-slate-900">{r.actor_usuario==null?'Sin registro previo':(r.actor_nombre||'Nombre no registrado')+' · Admin #'+r.actor_usuario}</p>
             {r.excepcion!=null&&<p className={r.excepcion?'text-xs font-medium text-amber-700':'text-xs text-emerald-700'}>{r.excepcion?'Excepción autorizada con PIN':'Retiro ordinario'}</p>}
             {r.excepcion&&<p className="text-xs text-slate-600">Deuda: {fmtMoney(r.deuda_antes)} · Límite ordinario: {fmtMoney(r.limite_antes)}</p>}
           </div>
@@ -554,7 +796,7 @@ const ahorroDisponible = useMemo(
               </td>
 
               <td className="py-2 px-3">
-                <p className="font-medium">{r.actor_usuario==null?'Sin registro previo':r.actor_nombre+' · Admin #'+r.actor_usuario}</p>
+                <p className="font-medium">{r.actor_usuario==null?'Sin registro previo':(r.actor_nombre||'Nombre no registrado')+' · Admin #'+r.actor_usuario}</p>
                 {r.excepcion!=null&&<p className={r.excepcion?'text-xs font-medium text-amber-700':'text-xs text-emerald-700'}>{r.excepcion?'Excepción autorizada con PIN':'Retiro ordinario'}</p>}
                 {r.excepcion&&<p className="text-xs text-slate-500">Deuda: {fmtMoney(r.deuda_antes)} · Límite: {fmtMoney(r.limite_antes)}</p>}
               </td>
@@ -638,17 +880,8 @@ const ahorroDisponible = useMemo(
             </div>
             <div className="p-5 space-y-4">
               <div>
-                <label className="block text-sm text-slate-700 mb-1">Monto (sin autorización: {fmtMoney(disponible)})</label>
-                <input
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  max={ahorroDisponible}
-                  value={montoRetiro}
-                  onChange={(e) => setMontoRetiro(e.target.value)}
-                  className="w-full px-4 py-2 border border-slate-200 rounded-lg"
-                  placeholder="0.00"
-                />
+                <label htmlFor="monto-retiro" className="block text-sm text-slate-700 mb-1">Monto (sin autorización: {fmtMoney(disponible)})</label>
+                <CampoMontoRetiro name="monto-retiro" valor={montoRetiro} onChange={setMontoRetiro} />
                 <p className="mt-1 text-xs text-slate-500">Ahorro máximo: {fmtMoney(ahorroDisponible)}</p>
                 {Number(montoRetiro)>disponible&&Number(montoRetiro)<=ahorroDisponible&&<p className="mt-1 text-sm text-amber-700 font-medium">Este monto necesita autorización administrativa.</p>}
                 {Number(montoRetiro)>ahorroDisponible&&<p className="mt-1 text-sm text-red-700">El monto supera el ahorro real.</p>}
