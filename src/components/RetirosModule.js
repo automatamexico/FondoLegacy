@@ -1,3 +1,4 @@
+import CompensacionAhorroModal, {CompensacionesHistorial} from './CompensacionAhorroModal';
 import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
 import React, { useEffect, useLayoutEffect, useMemo, useState, useRef } from 'react';
 
@@ -285,6 +286,8 @@ const RetirosModule = () => {
   const [term, setTerm] = useState('');
   const [sugs, setSugs] = useState([]);
   const [socioSel, setSocioSel] = useState(null);
+  const [showComp,setShowComp]=useState(false);
+  const [showHistComp,setShowHistComp]=useState(false);
 
     // --------- retiros del socio ----------
   const [retirosSocio, setRetirosSocio] = useState([]);
@@ -469,6 +472,8 @@ const ahorroDisponible = useMemo(
           onClick={()=>setHistorialGlobal({desde:periodos?.mes?.desde||'',hasta:periodos?.mes?.hasta||''})}>📅 Historial de retiros</button>
       </div>
 
+      {showComp&&socioSel&&<CompensacionAhorroModal socio={socioSel} alCerrar={()=>setShowComp(false)} alAplicar={()=>cargarDetalle(socioSel.id_socio)}/>}
+      {showHistComp&&<CompensacionesHistorial socioId={socioSel?.id_socio??null} alCerrar={()=>setShowHistComp(false)}/>}
       {/* Acumulados generales de todos los socios */}
       {errorTop&&<div role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl p-3 flex flex-wrap justify-between gap-2">
         <span>{errorTop}</span><button type="button" className="font-semibold underline" onClick={cargarPeriodos}>Reintentar</button>
@@ -537,10 +542,13 @@ const ahorroDisponible = useMemo(
       {/* Info del socio seleccionado */}
       {socioSel && (
         <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-lg font-semibold text-slate-900">
               {socioSel.nombre} {socioSel.apellido_paterno} {socioSel.apellido_materno} — ID {socioSel.id_socio}
             </h3>
+            <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!finanzasListas || aplicando || ahorroTotal<=0 || deudaPendiente<=0} className="px-4 py-2 bg-emerald-600 text-white rounded-xl disabled:opacity-40" onClick={()=>setShowComp(true)}>Aplicar ahorro a deuda</button>
+            <button type="button" onClick={()=>setShowHistComp(true)} className="px-3 py-2 border rounded-xl">Ver compensaciones</button>
             <button
               className="px-4 py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={abrirResumen}
@@ -548,6 +556,7 @@ const ahorroDisponible = useMemo(
             >
               Realizar retiro
             </button>
+            </div>
           </div>
 
           {finanzasError && <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-700 text-sm" role="alert">
