@@ -292,6 +292,24 @@ export default function ReportesModule() {
       const sheet = workbook.worksheets[0];
       if (!sheet) throw new Error('La plantilla no contiene una hoja de cálculo.');
 
+      // ExcelJS puede cargar celdas distintas con la MISMA referencia de style.
+      // Separar los estilos ANTES de escribir formatos, fuentes o rellenos.
+      const clonarEstilo = estilo => JSON.parse(JSON.stringify(estilo || {}));
+      const sinRelleno = () => ({type:'pattern',pattern:'none'});
+      const rellenoComp = () => ({type:'pattern',pattern:'solid',fgColor:{argb:'FFFDE8E7'}});
+      const aplicarRelleno = (cell,comp) => {
+        cell.style = {...clonarEstilo(cell.style),fill:comp?rellenoComp():sinRelleno()};
+      };
+      for(let r=1;r<=sheet.rowCount;r++){
+        const row=sheet.getRow(r);
+        row.style=clonarEstilo(row.style);
+        for(let col=1;col<=Math.max(8,sheet.columnCount);col++){
+          const cell=sheet.getCell(r,col);
+          cell.style=clonarEstilo(cell.style);
+        }
+      }
+
+
       const prestamo = prestamoExcelSel;
       const pagosPrestamo = ordenarControl(await cargarFoliosPagos(await leerPagosCompletos(fetch,
         `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&select=id_prestamo,id_pago,numero_pago,clase_pago,compensacion_id,interes_programado,fecha_programada,fecha_pago,fecha_hora_pago,forma_pago,monto_pago,monto_pagado,capital_pagado,interes_pagado,estatus`,
@@ -338,7 +356,7 @@ export default function ReportesModule() {
           for (let col = 1; col <= 8; col += 1) {
             const source = sheet.getCell(32, col);
             const target = sheet.getCell(rowNumber, col);
-            target.style = { ...source.style };
+            target.style = clonarEstilo(source.style);
           }
           sheet.getRow(rowNumber).height = sheet.getRow(32).height;
           sheet.mergeCells(`G${rowNumber}:H${rowNumber}`);
@@ -350,7 +368,7 @@ export default function ReportesModule() {
       sheet.getCell('A4').value = `NOMBRE: ${nombreCompleto}      No. Socio ${selectedSocio.id_socio}`;
       sheet.getColumn(9).width=34;
       sheet.getCell('I6').value='ORIGEN / FOLIO';
-      sheet.getCell('I6').style={...sheet.getCell('G6').style};
+      sheet.getCell('I6').style=clonarEstilo(sheet.getCell('G6').style);
       sheet.getCell('I6').alignment={horizontal:'center',vertical:'middle',wrapText:true};
       sheet.getCell('D6').value='IMPORTE CUOTA / PAGADO';
       sheet.getCell('D6').alignment={...sheet.getCell('D6').alignment,wrapText:true};
@@ -392,23 +410,25 @@ export default function ReportesModule() {
         sheet.getCell(`E${rowNumber}`).numFmt = 'd-mmm-yy';
         sheet.getCell(`F${rowNumber}`).numFmt = '#,##0.00';
         const origen=sheet.getCell(`I${rowNumber}`);
-        origen.style={...sheet.getCell(`G${rowNumber}`).style};
+        origen.style=clonarEstilo(sheet.getCell(`G${rowNumber}`).style);
         origen.value=origenConFolio(pago);
         origen.font={name:'Calibri',size:11,bold:esCompensacionPago(pago),color:{argb:esCompensacionPago(pago)?'FF991B1B':'FF17212D'}};
         origen.alignment={horizontal:'left',vertical:'middle',wrapText:true};
-        if(esCompensacionPago(pago)){
-          // La marca y el folio quedan en celdas imprimibles, no en comentarios ocultos.
-          sheet.getRow(rowNumber).height=Math.max(sheet.getRow(rowNumber).height||0,34);
-          for(let col=1;col<=9;col++){
-            const cell=sheet.getCell(rowNumber,col);
-            cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFDE8E7'}};
-          }
-        }
+        const esComp=esCompensacionPago(pago);
+        if(esComp) sheet.getRow(rowNumber).height=Math.max(sheet.getRow(rowNumber).height||0,34);
+        // El relleno se aplica SOLO a esta fila, incluidos bordes de la firma fusionada.
+        // También reasignarlo en filas ordinarias para quitar cualquier relleno heredado.
+        for(let col=1;col<=9;col++) aplicarRelleno(sheet.getCell(rowNumber,col),esComp);
+        // El identificador de cuota es un entero, no moneda.
+        sheet.getCell(`A${rowNumber}`).numFmt='0';
       });
 
       let lastRow = Math.max(32, 6 + pagosPrestamo.length);
       // Extender bordes de la nueva columna en las filas reservadas de la plantilla.
-      for(let r=7+pagosPrestamo.length;r<=lastRow;r++) sheet.getCell(r,9).style={...sheet.getCell(r,7).style};
+      for(let r=7+pagosPrestamo.length;r<=lastRow;r++){
+        sheet.getCell(r,9).style=clonarEstilo(sheet.getCell(r,7).style);
+        for(let col=1;col<=9;col++) aplicarRelleno(sheet.getCell(r,col),false);
+      }
       const compensaciones=resumenCompensaciones(pagosPrestamo);
       if(compensaciones.length){
         let n=6+pagosPrestamo.length+2;
@@ -420,20 +440,21 @@ export default function ReportesModule() {
         sheet.mergeCells(n,1,n,9);
         const titulo=sheet.getCell(n,1);
         titulo.value='RESUMEN DE COMPENSACIONES · Incluidas en los pagos de arriba (no sumar nuevamente)';
-        titulo.font={name:'Calibri',size:12,bold:true,color:{argb:'FFFFFFFF'}};
-        titulo.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF991B1B'}};
+        titulo.font={name:'Calibri',size:12,bold:true,color:{argb:'FF17212D'}};
+        aplicarRelleno(titulo,false);
         titulo.alignment={vertical:'middle',wrapText:true};sheet.getRow(n).height=26;
         n++;
         sheet.mergeCells(n,1,n,3); sheet.mergeCells(n,7,n,9);
         sheet.getCell(n,1).value='Folio';sheet.getCell(n,4).value='Monto aplicado';sheet.getCell(n,5).value='Capital';sheet.getCell(n,6).value='Interés';sheet.getCell(n,7).value='Modalidad';
         sheet.getRow(n).font={name:'Calibri',size:11,bold:true};
+        for(let col=1;col<=9;col++) aplicarRelleno(sheet.getCell(n,col),false);
         for(const c of compensaciones){
           n++;sheet.mergeCells(n,1,n,3);sheet.mergeCells(n,7,n,9);
           sheet.getCell(n,1).value=c.folio;sheet.getCell(n,4).value=c.monto;sheet.getCell(n,5).value=c.capital;sheet.getCell(n,6).value=c.interes;
           sheet.getCell(n,7).value=c.modo==='ADC'?'ADC · Abono a capital':'PCA · Pago de cuotas con ahorro';
           for(let col=1;col<=9;col++){
             const cell=sheet.getCell(n,col);cell.font={name:'Calibri',size:11,bold:true};
-            cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFDE8E7'}};
+            aplicarRelleno(cell,true);
             cell.alignment={vertical:'middle',wrapText:true};
             if(col>=4&&col<=6)cell.numFmt='"$"#,##0.00';
           }
