@@ -1,3 +1,4 @@
+import CompensacionAhorroModal, {etiquetaPago} from './CompensacionAhorroModal';
 import { ProtectedImage, ProtectedFrame } from './ProtectedAsset';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 import DistribuirPagoIntereses, { calcularBasePago, registrarPagoDistribuido } from './DistribuirPagoIntereses';
@@ -574,6 +575,7 @@ const PrestamosModule = ({ idSocio }) => {
   const [sociosConPrestamosActivos, setSociosConPrestamosActivos] = useState([]);
 
   const [showDetailsModal, setShowDetailsModal] = useState(false);
+  const [compPrestamo,setCompPrestamo]=useState(false);
   const [selectedPrestamo, setSelectedPrestamo] = useState(null);
   const [historialPagosPrestamo, setHistorialPagosPrestamo] = useState([]);
 
@@ -1065,14 +1067,14 @@ const localPlainDateTime = () => {
   const checkAndMarkLiquidado = async (id_prestamo) => {
     try {
       const totalResp = await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&select=count`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&clase_pago=eq.cuota&select=count`,
         { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', Range: '0-0', 'Range-Unit': 'items' } }
       );
       const totalRange = totalResp.headers.get('content-range') || '0/0';
       const totalPagos = parseInt(totalRange.split('/')[1], 10) || 0;
 
       const pagadosResp = await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&estatus=eq.pagado&select=count`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&estatus=eq.pagado&clase_pago=eq.cuota&select=count`,
         { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', Range: '0-0', 'Range-Unit': 'items' } }
       );
       const pagadosRange = pagadosResp.headers.get('content-range') || '0/0';
@@ -1223,14 +1225,14 @@ const localPlainDateTime = () => {
       const prestamosConEstado = await Promise.all(
         data.map(async (prestamo) => {
           const totalPagosProgramadosResponse = await fetch(
-            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&select=count`,
+            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&clase_pago=eq.cuota&select=count`,
             { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', Range: '0-0', 'Range-Unit': 'items' } }
           );
           const totalRange = totalPagosProgramadosResponse.headers.get('content-range') || '0/0';
           const totalPagosProgramados = parseInt(totalRange.split('/')[1], 10) || 0;
 
           const pagosPagadosResponse = await fetch(
-            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&estatus=eq.pagado&select=count`,
+            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&estatus=eq.pagado&clase_pago=eq.cuota&select=count`,
             { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', Range: '0-0', 'Range-Unit': 'items' } }
           );
           const pagadosRange = pagosPagadosResponse.headers.get('content-range') || '0/0';
@@ -1304,7 +1306,7 @@ return {
     setError(null);
     try {
       const response = await fetch(
-       `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&order=fecha_programada.asc&select=id_pago,id_prestamo,numero_pago,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota`,
+       `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&order=fecha_programada.asc&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota`,
         { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
       );
       if (!response.ok) throw new Error('Error al cargar historial de pagos del préstamo');
@@ -1673,7 +1675,7 @@ const validarPagoDesdePrestamo = () => {
     return;
   }
 
-  try { calcularBasePago(montoPagoPrestamo, selectedPrestamo); }
+  try { calcularBasePago(montoPagoPrestamo, selectedPrestamo, pagoPrestamoTarget); }
   catch (error) { alert(error.message); return; }
   setShowConfirmPagoPrestamo(true);
 };
@@ -5834,7 +5836,7 @@ const fechaShow =
                             </p>
 
                            <p className="font-bold text-slate-900">
-  {pago.numero_pago}
+  {etiquetaPago(pago)}
 </p>
                           </div>
 
@@ -6009,7 +6011,7 @@ const fechaShow =
                             className="border-b border-slate-100 hover:bg-slate-50"
                           >
                             <td className="py-3 px-3">
-                              {pago.numero_pago}
+                              {etiquetaPago(pago)}
                             </td>
 
                             <td className="py-3 px-3">
@@ -6113,6 +6115,7 @@ const fechaShow =
           Realizar pago — #
           {pagoPrestamoTarget.numero_pago}
         </h3>
+        <button type="button" className="mb-3 px-3 py-2 rounded-lg bg-teal-50 text-teal-800 font-medium" onClick={()=>setCompPrestamo(true)}>Pagar con saldo de ahorro</button>
 
         <div className="space-y-4">
           <div>
@@ -6295,9 +6298,11 @@ const fechaShow =
     </div>
   )}
 
+{compPrestamo&&selectedPrestamo&&selectedSocioForHistorial&&<CompensacionAhorroModal socio={selectedSocioForHistorial} prestamoInicial={selectedPrestamo.id_prestamo} montoInicial={montoPagoPrestamo}
+ alCerrar={()=>setCompPrestamo(false)} alAplicar={()=>{setShowPagoPrestamoModal(false);setPagoPrestamoTarget(null);handleVerDetallesPrestamo(selectedPrestamo);fetchGlobalPrestamoStats();}}/>}
 {/* DISTRIBUCIÓN Y CONFIRMACIÓN DEL PAGO */}
 {showConfirmPagoPrestamo && (
-  <DistribuirPagoIntereses monto={montoPagoPrestamo} prestamo={selectedPrestamo}
+  <DistribuirPagoIntereses monto={montoPagoPrestamo} prestamo={selectedPrestamo} cuota={pagoPrestamoTarget}
     onCancelar={() => setShowConfirmPagoPrestamo(false)}
     onConfirmar={confirmarPagoDesdePrestamo} guardando={guardandoPagoPrestamo} />
 )}
