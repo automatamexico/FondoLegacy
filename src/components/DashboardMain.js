@@ -57,7 +57,7 @@ function vigenciaRenovacion(socio, pagos, hoyISO) {
   const primerAnio = alta.getUTCFullYear() + 1;
   const aniversario = (anio) => moverMesesAfiliacion(alta,(anio-alta.getUTCFullYear())*12);
   let ultimoPagado = primerAnio - 1;
-  let ultimoImporte = null, ultimaFecha = '', ultimoId = '';
+  let ultimoImporte = null, ultimaFecha = '';
   for (const pago of pagos) {
     if (!afiliacionPagada(pago)) continue;
     // Mostrar el último importe únicamente como referencia histórica.
@@ -65,10 +65,9 @@ function vigenciaRenovacion(socio, pagos, hoyISO) {
     const importe = Number(pago.monto_afiliacion_papeleria);
     if (Number.isFinite(importe) && importe > 0 &&
         (ultimoImporte === null || fechaRegistro > ultimaFecha ||
-         (fechaRegistro === ultimaFecha && compararId(pago.id_afiliacion,ultimoId)>0))) {
+         (fechaRegistro === ultimaFecha && importe > ultimoImporte))) {
       ultimoImporte = importe;
       ultimaFecha = fechaRegistro;
-      ultimoId = pago.id_afiliacion;
     }
     const periodo = fechaDiaAfiliacion(pago.periodo_renovacion);
     if (periodo) {
@@ -112,7 +111,7 @@ function leerDistribucion(pago) {
 function calcularDashboard({socios,ahorros,prestamos,pagos,afiliaciones},hoy) {
   const sociosMap = new Map(socios.map(s=>[String(s.id_socio),s]));
   const prestamosMap = new Map(prestamos.map(p=>[String(p.id_prestamo),p]));
-  const afiliacionesMap = agrupar(afiliaciones,'id_socio');
+  const afiliacionesMap = agrupar(afiliaciones || [],'id_socio');
   const listas = { activos:[], proximos:[], vencidos:[], renovaciones:[] };
   const totales = { sobres:0, inversiones:0, gastos_generales:0, sueldos:0, neto:0 };
   const capitalPorPrestamo = new Map();
@@ -170,15 +169,23 @@ function calcularDashboard({socios,ahorros,prestamos,pagos,afiliaciones},hoy) {
       dias:diferenciaDiasAfiliacion(fecha,fechaDiaAfiliacion(hoy))
     });
   }
-  for (const s of socios) {
-    if (s.estatus === false || normalizar(s.estatus)==='inactivo') continue;
-    const v = vigenciaRenovacion(s,afiliacionesMap.get(String(s.id_socio)) || [],hoy);
-    // Mantener el horizonte de 30 días de la tarjeta existente.
-    if (!v || v.dias<0 || v.dias>30) continue;
-    listas.renovaciones.push({
-      key:String(s.id_socio),idSocio:s.id_socio,nombre:nombreSocio(s),
-      fecha:v.fecha,dias:v.dias, monto:v.ultimoImporte, miembroDesde:s.miembro_desde
-    });
+  let errorRenovaciones = afiliaciones === null ? 'No se pudo verificar el historial de afiliaciones.' : '';
+  if (!errorRenovaciones) {
+    try {
+      for (const s of socios) {
+        if (s.estatus === false || normalizar(s.estatus)==='inactivo') continue;
+        const v = vigenciaRenovacion(s,afiliacionesMap.get(String(s.id_socio)) || [],hoy);
+        // Mantener el horizonte de 30 días de la tarjeta existente.
+        if (!v || v.dias<0 || v.dias>30) continue;
+        listas.renovaciones.push({
+          key:String(s.id_socio),idSocio:s.id_socio,nombre:nombreSocio(s),
+          fecha:v.fecha,dias:v.dias, monto:v.ultimoImporte, miembroDesde:s.miembro_desde
+        });
+      }
+    } catch (e) {
+      listas.renovaciones = [];
+      errorRenovaciones = 'No se pudieron calcular las próximas renovaciones.';
+    }
   }
   return {
     stats:{
@@ -189,13 +196,13 @@ function calcularDashboard({socios,ahorros,prestamos,pagos,afiliaciones},hoy) {
       interesesAcumulados:totales.neto/100,
       proximosPagos:listas.proximos.length,
       pagosVencidos:listas.vencidos.length,
-      proximasRenovaciones:listas.renovaciones.length,
+      proximasRenovaciones:errorRenovaciones ? null : listas.renovaciones.length,
       sobres:totales.sobres/100,
       inversiones:totales.inversiones/100,
       gastosGenerales:totales.gastos_generales/100,
       sueldos:totales.sueldos/100,
     },
-    listas
+    listas, errorRenovaciones
   };
 }
 async function leerTodo(tabla,clave,select,signal) {
@@ -218,18 +225,69 @@ async function leerTodo(tabla,clave,select,signal) {
     ultimo = siguiente;
   }
 }
+// La tabla de afiliaciones no necesita un campo de ID supuesto.
+// Se usan los mismos campos que Ahorros y el orden de todos los campos
+// consultados para paginar incluso cuando un socio tiene varios pagos.
+async function leerAfiliaciones(signal) {
+  const base = ['id_socio','fecha_hora','estatus','monto_afiliacion_papeleria'];
+  let opcionales = ['periodo_renovacion','afiliacion_papeleria'];
+  let offset = 0;
+  const filas = [];
+  for (;;) {
+    const campos = [...base,...opcionales];
+    const params = new URLSearchParams({
+      select:campos.join(','),
+      order:campos.map(c=>c+'.asc').join(','),
+      limit:'500',
+      offset:String(offset)
+    });
+    const r = await fetch(SUPABASE_URL+'/rest/v1/pago_afiliaciones?'+params,{
+      headers:{'Content-Type':'application/json',apikey:SUPABASE_ANON_KEY},
+      cache:'no-store',signal
+    });
+    if (!r.ok) {
+      let detalle = null;
+      try { detalle = await r.json(); } catch (_) { /* respuesta sin JSON */ }
+      // Sólo aceptar una variante antigua del esquema si el API identifica
+      // explícitamente una de las columnas opcionales como inexistente.
+      const mensaje = String(detalle?.message || '');
+      const ausente = (detalle?.code === '42703' || detalle?.code === 'PGRST204')
+        ? opcionales.find(c=>new RegExp('(^|[^a-zA-Z0-9_])'+c+'([^a-zA-Z0-9_]|$)').test(mensaje))
+        : null;
+      if (offset === 0 && r.status === 400 && ausente) {
+        opcionales = opcionales.filter(c=>c!==ausente);
+        continue;
+      }
+      const codigo = typeof detalle?.code === 'string' && /^[A-Z0-9]+$/.test(detalle.code)
+        ? ', '+detalle.code : '';
+      throw new Error('No se pudo consultar pago_afiliaciones ('+r.status+codigo+').');
+    }
+    const bloque = await r.json();
+    if (!Array.isArray(bloque)) throw new Error('Respuesta inválida de pago_afiliaciones.');
+    if (!bloque.length) return filas;
+    filas.push(...bloque);
+    offset += bloque.length;
+  }
+}
 async function cargarDashboard(signal) {
   const hoy = hoyMexico();
-  const [socios,ahorros,prestamos,pagos,afiliaciones] = await Promise.all([
+  const [socios,ahorros,prestamos,pagos,resultadoAfiliaciones] = await Promise.all([
     leerTodo('socios','id_socio','id_socio,nombre,apellido_paterno,apellido_materno,miembro_desde,estatus',signal),
     leerTodo('ahorros','id_ahorro','id_ahorro,ahorro_aportado',signal),
     leerTodo('prestamos','id_prestamo','id_prestamo,id_socio,numero_prestamo_socio,estatus,eliminado,monto_solicitado,fecha_solicitud',signal),
     // Leer cada pago junto a su reparto en la MISMA consulta, sin riesgo
     // de tratar un pago recién distribuido como interés histórico.
     leerTodo('pagos_prestamos','id_pago','id_pago,id_prestamo,id_socio,numero_pago,fecha_programada,fecha_pago,estatus,monto_pago,capital_pagado,interes_pagado,distribucion_intereses_pagos(interes_bruto,intereses_neto,sobres,inversiones,gastos_generales,sueldos)',signal),
-    leerTodo('pago_afiliaciones','id_afiliacion','id_afiliacion,id_socio,periodo_renovacion,fecha_hora,estatus,afiliacion_papeleria,monto_afiliacion_papeleria',signal)
+    leerAfiliaciones(signal).then(filas=>({filas,error:''})).catch(e=>{
+      if (e.name === 'AbortError') throw e;
+      return {filas:null,error:e.message || 'No se pudo consultar el historial de afiliaciones.'};
+    })
   ]);
-  return calcularDashboard({socios,ahorros,prestamos,pagos,afiliaciones},hoy);
+  const resultado = calcularDashboard({
+    socios,ahorros,prestamos,pagos,afiliaciones:resultadoAfiliaciones.filas
+  },hoy);
+  if (resultadoAfiliaciones.error) resultado.errorRenovaciones = resultadoAfiliaciones.error;
+  return resultado;
 }
 const DETALLES = {
   activos:{titulo:'Préstamos activos',modulo:'prestamos',destino:'Préstamos',fecha:'Fecha de solicitud',monto:'Monto solicitado',inicial:'monto-desc'},
@@ -514,8 +572,9 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
     },
     {
       title: 'Próximas Renovaciones',
-      detalle: 'renovaciones',
-      value: stats.proximasRenovaciones.toLocaleString(),
+      detalle: datos?.errorRenovaciones ? null : 'renovaciones',
+      value: stats.proximasRenovaciones == null ? '—' : stats.proximasRenovaciones.toLocaleString(),
+      nota: datos?.errorRenovaciones ? 'No disponible. Actualiza para reintentar.' : '',
       icon: (
         <svg className="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
@@ -600,6 +659,13 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
             <button type="button" disabled={refreshing} onClick={()=>setRevision(r=>r+1)}
               className="px-4 py-2 text-sm rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-50">Actualizar</button>
           </div>
+          {datos.errorRenovaciones && (
+            <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3" role="alert">
+              <span><strong>Próximas renovaciones no disponibles.</strong> {datos.errorRenovaciones} Los demás indicadores sí se actualizaron.</span>
+              <button type="button" disabled={refreshing} onClick={()=>setRevision(r=>r+1)}
+                className="bg-white border border-amber-200 rounded-lg px-3 py-2 disabled:opacity-50">Reintentar</button>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             {dashboardCards.map(card=>{
               const contenido = (
@@ -622,7 +688,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
               ) : <div key={card.title} className={clases}>{contenido}</div>;
             })}
           </div>
-          {detalle && <DetalleDashboard key={detalle} tipo={detalle} filas={datos.listas[detalle]}
+          {detalle && !(detalle==='renovaciones' && datos.errorRenovaciones) && <DetalleDashboard key={detalle} tipo={detalle} filas={datos.listas[detalle]}
             cerrar={cerrarDetalle} irAlModulo={irAlModulo}
             puedeIr={typeof onNavigate==='function' && (!canNavigate || canNavigate(DETALLES[detalle].modulo))}/>}
         </>
@@ -632,3 +698,4 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
 };
 
 export default DashboardMain;
+
