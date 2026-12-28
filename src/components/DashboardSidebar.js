@@ -26,7 +26,7 @@ const DashboardSidebar = ({
   const menuItems = [
     { id: 'dashboard', name: 'Tablero', icon: '📊' },
     { id: 'socios', name: 'Socios', icon: '👥' },
-    { id: 'multas-renovaciones', name: 'Multas', icon: '📅' },
+    { id: 'multas-renovaciones', name: 'Multas y Renovaciones', icon: '📅' },
     { id: 'ahorros', name: 'Ahorros', icon: '💰' },
     { id: 'prestamos', name: 'Préstamos', icon: '💳' },
     { id: 'auditoria-prestamos', name: 'Auditoría Préstamos', icon: '🛡️' },
