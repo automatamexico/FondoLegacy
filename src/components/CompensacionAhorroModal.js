@@ -406,10 +406,10 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
  </div>;
 }
 
-export function CompensacionesHistorial({socioId=null,alCerrar}){
+export function CompensacionesHistorial({socioId=null,alCerrar,folioInicial='',idInicial=null}){
  const filtrosVacios=()=>({busqueda:'',modalidad:'',estado:'',desde:'',hasta:''});
  const [page,setPage]=useState(0),[res,setRes]=useState(null),[err,setErr]=useState(''),[loading,setLoading]=useState(true),[detail,setDetail]=useState(null);
- const [draft,setDraft]=useState(filtrosVacios),[filtros,setFiltros]=useState(filtrosVacios),[revision,setRevision]=useState(0),[accion,setAccion]=useState(false);
+ const [draft,setDraft]=useState(()=>({...filtrosVacios(),busqueda:folioInicial})),[filtros,setFiltros]=useState(()=>({...filtrosVacios(),busqueda:folioInicial})),[revision,setRevision]=useState(0),[accion,setAccion]=useState(false);
  const actualizarFiltro=(k,v)=>setDraft(d=>({...d,[k]:v}));
  const buscar=()=>{if(draft.desde&&draft.hasta&&draft.desde>draft.hasta){setErr('La fecha inicial no puede ser posterior a la final.');return;}setPage(0);setDetail(null);setFiltros({...draft,busqueda:draft.busqueda.trim()});};
  const limpiarFiltros=()=>{setDraft(filtrosVacios());setFiltros(filtrosVacios());setPage(0);setDetail(null);};
@@ -417,6 +417,16 @@ export function CompensacionesHistorial({socioId=null,alCerrar}){
   p_socio:socioId,p_offset:page*20,p_limite:20,p_busqueda:filtros.busqueda,p_modalidad:filtros.modalidad||null,
   p_estado:filtros.estado||null,p_desde:filtros.desde||null,p_hasta:filtros.hasta||null
  },c.signal).then(r=>{if(!c.signal.aborted)setRes(r);}).catch(e=>{if(!c.signal.aborted){setErr(e.message);setRes(null);}}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();},[page,socioId,filtros,revision]);
+ // Al abrir un resultado del buscador principal, mostrar de inmediato su detalle.
+ useEffect(()=>{
+  if(!idInicial)return undefined;
+  const c=new AbortController();setAccion(true);
+  rpc('legacy_comp_folio_detalle',{p_id:idInicial},c.signal)
+   .then(d=>{if(!c.signal.aborted)setDetail({r:d.resumen,d:d.propuesta});})
+   .catch(e=>{if(!c.signal.aborted)setErr(e.message);})
+   .finally(()=>{if(!c.signal.aborted)setAccion(false);});
+  return()=>c.abort();
+ },[idInicial]);
  const ver=async r=>{try{setAccion(true);setErr('');const d=await rpc('legacy_comp_folio_detalle',{p_id:r.id});setDetail({r:d.resumen,d:d.propuesta});}catch(e){setErr(e.message);}finally{setAccion(false);}};
  const cancelar=async r=>{
   const motivo=window.prompt('Motivo para cancelar la propuesta '+r.folio_compensacion+' (no se modifica ningún saldo):','Propuesta no autorizada');
