@@ -1,158 +1,435 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { authenticatedFetch as fetch } from '../supabaseClient';
-// src/components/DashboardMain.js
-import React, { useState, useEffect } from 'react';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabaseConfig';
 
-const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
-
-const DashboardMain = () => {
-  const [stats, setStats] = useState({
-    totalSocios: 0,
-    ahorrosAcumulados: 0,
-    prestamosActivos: 0,
-    montoTotalPrestado: 0,
-    interesesAcumulados: 0,
-    proximosPagos: 0,
-    pagosVencidos: 0,
-    proximasRenovaciones: 0, // NUEVO
+// Las cifras y los detalles se calculan desde las mismas filas, sin truncarlas por el límite del API.
+const PAGE_SIZE = 20;
+const MONEY = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+const formatCurrency = (v) => MONEY.format(v ?? 0);
+const cents = (v) => {
+  const n = Number(v ?? 0);
+  if (!Number.isFinite(n)) throw new Error('Se encontró un importe inválido.');
+  return Math.round(n * 100);
+};
+const normalizar = (v) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+const nombreSocio = (s) => [s?.nombre,s?.apellido_paterno,s?.apellido_materno].filter(Boolean).join(' ').trim() || 'Socio no localizado';
+const fechaDiaAfiliacion = (valor) => {
+  const m = String(valor || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T| )/);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.toISOString().slice(0, 10) === m[1] + '-' + m[2] + '-' + m[3] ? d : null;
+};
+const diaISOAfiliacion = (d) => d.toISOString().slice(0, 10);
+const hoyMexico = (now = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Mexico_City', year:'numeric', month:'2-digit', day:'2-digit'
+  }).formatToParts(now);
+  const value = (t) => parts.find(p => p.type === t)?.value;
+  return value('year')+'-'+value('month')+'-'+value('day');
+};
+const fechaMasDias = (iso, dias) => {
+  const d = fechaDiaAfiliacion(iso);
+  d.setUTCDate(d.getUTCDate() + dias);
+  return diaISOAfiliacion(d);
+};
+const mostrarFecha = (valor) => {
+  const d = fechaDiaAfiliacion(valor);
+  return d ? diaISOAfiliacion(d).split('-').reverse().join('/') : '—';
+};
+const moverMesesAfiliacion = (d, meses) => {
+  const destino = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + meses, 1));
+  const ultimoDia = new Date(Date.UTC(destino.getUTCFullYear(), destino.getUTCMonth() + 1, 0)).getUTCDate();
+  destino.setUTCDate(Math.min(d.getUTCDate(), ultimoDia));
+  return destino;
+};
+const diferenciaDiasAfiliacion = (a,b) => Math.round((a-b)/86400000);
+const afiliacionPagada = (pago) => {
+  const estatus = normalizar(pago.estatus);
+  return estatus === 'afiliacion pagada' ||
+    (!pago.periodo_renovacion && !estatus && pago.afiliacion_papeleria === true && Number(pago.monto_afiliacion_papeleria) > 0);
+};
+// La vigencia sigue la regla de Ahorros: el alta cubre el primer año y
+// cada renovación pagada cubre su periodo, no todas las renovaciones futuras.
+function vigenciaRenovacion(socio, pagos, hoyISO) {
+  const alta = fechaDiaAfiliacion(socio.miembro_desde);
+  const hoy = fechaDiaAfiliacion(hoyISO);
+  if (!alta || !hoy || alta > hoy) return null;
+  const primerAnio = alta.getUTCFullYear() + 1;
+  const aniversario = (anio) => moverMesesAfiliacion(alta,(anio-alta.getUTCFullYear())*12);
+  let ultimoPagado = primerAnio - 1;
+  let ultimoImporte = null, ultimaFecha = '', ultimoId = '';
+  for (const pago of pagos) {
+    if (!afiliacionPagada(pago)) continue;
+    // Mostrar el último importe únicamente como referencia histórica.
+    const fechaRegistro = String(pago.fecha_hora || pago.periodo_renovacion || '');
+    const importe = Number(pago.monto_afiliacion_papeleria);
+    if (Number.isFinite(importe) && importe > 0 &&
+        (ultimoImporte === null || fechaRegistro > ultimaFecha ||
+         (fechaRegistro === ultimaFecha && compararId(pago.id_afiliacion,ultimoId)>0))) {
+      ultimoImporte = importe;
+      ultimaFecha = fechaRegistro;
+      ultimoId = pago.id_afiliacion;
+    }
+    const periodo = fechaDiaAfiliacion(pago.periodo_renovacion);
+    if (periodo) {
+      const anio = [periodo.getUTCFullYear()-1,periodo.getUTCFullYear(),periodo.getUTCFullYear()+1]
+        .find(a => a >= primerAnio && Math.abs(diferenciaDiasAfiliacion(periodo,aniversario(a))) <= 1);
+      if (anio !== undefined) ultimoPagado = Math.max(ultimoPagado,anio);
+    } else if (!pago.periodo_renovacion) {
+      const fechaPago = fechaDiaAfiliacion(pago.fecha_hora);
+      if (!fechaPago) continue;
+      const anio = [fechaPago.getUTCFullYear()-1,fechaPago.getUTCFullYear(),fechaPago.getUTCFullYear()+1]
+        .find(a => a >= primerAnio && fechaPago >= moverMesesAfiliacion(aniversario(a),-2) &&
+          diferenciaDiasAfiliacion(fechaPago,aniversario(a)) <= 15);
+      if (anio !== undefined) ultimoPagado = Math.max(ultimoPagado,anio);
+    }
+  }
+  const vencimiento = aniversario(ultimoPagado+1);
+  return { fecha:diaISOAfiliacion(vencimiento), dias:diferenciaDiasAfiliacion(vencimiento,hoy), ultimoImporte };
+}
+function compararId(a,b) {
+  return String(a ?? '').localeCompare(String(b ?? ''),'es',{numeric:true});
+}
+const agrupar = (filas, propiedad) => {
+  const mapa = new Map();
+  for (const fila of filas) {
+    const k = String(fila[propiedad]);
+    if (!mapa.has(k)) mapa.set(k,[]);
+    mapa.get(k).push(fila);
+  }
+  return mapa;
+};
+const CATEGORIAS = ['sobres','inversiones','gastos_generales','sueldos'];
+function leerDistribucion(pago) {
+  // La relación es uno a uno (id_pago es PK y FK); admitir también
+  // la forma de arreglo que devuelven algunas versiones de PostgREST.
+  if (!Object.prototype.hasOwnProperty.call(pago,'distribucion_intereses_pagos'))
+    throw new Error('No fue posible verificar la distribución de intereses.');
+  const rel = pago.distribucion_intereses_pagos;
+  if (Array.isArray(rel) && rel.length>1) throw new Error('Se encontró más de una distribución para un pago.');
+  return Array.isArray(rel) ? (rel[0] || null) : rel;
+}
+function calcularDashboard({socios,ahorros,prestamos,pagos,afiliaciones},hoy) {
+  const sociosMap = new Map(socios.map(s=>[String(s.id_socio),s]));
+  const prestamosMap = new Map(prestamos.map(p=>[String(p.id_prestamo),p]));
+  const afiliacionesMap = agrupar(afiliaciones,'id_socio');
+  const listas = { activos:[], proximos:[], vencidos:[], renovaciones:[] };
+  const totales = { sobres:0, inversiones:0, gastos_generales:0, sueldos:0, neto:0 };
+  const capitalPorPrestamo = new Map();
+  let totalCapital = 0;
+  for (const pago of pagos) {
+    if (pago.estatus !== 'pagado') continue;
+    const capital = cents(pago.capital_pagado);
+    totalCapital += capital;
+    const k = String(pago.id_prestamo);
+    capitalPorPrestamo.set(k,(capitalPorPrestamo.get(k)||0)+capital);
+    const d = leerDistribucion(pago);
+    // Los cobros anteriores a la migración no tienen distribución:
+    // se conservan como interés histórico, sin inventar asignaciones.
+    if (!d) {
+      totales.neto += cents(pago.interes_pagado);
+      continue;
+    }
+    const neto = cents(d.intereses_neto);
+    const repartido = CATEGORIAS.reduce((s,c)=>s+cents(d[c]),0);
+    if (d.intereses_neto == null || CATEGORIAS.some(c=>d[c]==null) ||
+        neto+repartido !== cents(d.interes_bruto)) {
+      throw new Error('La distribución de un pago no coincide con su interés bruto.');
+    }
+    totales.neto += neto;
+    CATEGORIAS.forEach(c=>{totales[c] += cents(d[c]);});
+  }
+  let totalSolicitado = 0;
+  for (const p of prestamos) {
+    const monto = cents(p.monto_solicitado);
+    totalSolicitado += monto;
+    if (p.estatus !== 'activo' || p.eliminado === true) continue;
+    listas.activos.push({
+      key:String(p.id_prestamo), idSocio:p.id_socio, nombre:nombreSocio(sociosMap.get(String(p.id_socio))),
+      prestamo:p.id_prestamo, numeroPrestamo:p.numero_prestamo_socio,
+      fecha:fechaDiaAfiliacion(p.fecha_solicitud) ? String(p.fecha_solicitud).slice(0,10) : '',
+      monto:monto/100, saldo:Math.max(0,monto-(capitalPorPrestamo.get(String(p.id_prestamo))||0))/100
+    });
+  }
+  const hasta = fechaMasDias(hoy,3);
+  for (const p of pagos) {
+    if (p.estatus !== 'pendiente') continue;
+    const fecha = fechaDiaAfiliacion(p.fecha_programada);
+    if (!fecha) continue;
+    const iso = diaISOAfiliacion(fecha);
+    const tipo = iso < hoy ? 'vencidos' : (iso > hoy && iso <= hasta ? 'proximos' : null);
+    if (!tipo) continue;
+    const prestamo = prestamosMap.get(String(p.id_prestamo));
+    if (prestamo?.eliminado === true) continue;
+    const idSocio = p.id_socio ?? prestamo?.id_socio;
+    listas[tipo].push({
+      key:String(p.id_pago), idSocio, nombre:nombreSocio(sociosMap.get(String(idSocio))),
+      prestamo:p.id_prestamo, numeroPrestamo:prestamo?.numero_prestamo_socio,
+      numeroPago:p.numero_pago, fecha:iso, monto:cents(p.monto_pago)/100,
+      montoPrestamo:prestamo ? cents(prestamo.monto_solicitado)/100 : null,
+      dias:diferenciaDiasAfiliacion(fecha,fechaDiaAfiliacion(hoy))
+    });
+  }
+  for (const s of socios) {
+    if (s.estatus === false || normalizar(s.estatus)==='inactivo') continue;
+    const v = vigenciaRenovacion(s,afiliacionesMap.get(String(s.id_socio)) || [],hoy);
+    // Mantener el horizonte de 30 días de la tarjeta existente.
+    if (!v || v.dias<0 || v.dias>30) continue;
+    listas.renovaciones.push({
+      key:String(s.id_socio),idSocio:s.id_socio,nombre:nombreSocio(s),
+      fecha:v.fecha,dias:v.dias, monto:v.ultimoImporte, miembroDesde:s.miembro_desde
+    });
+  }
+  return {
+    stats:{
+      totalSocios:socios.length,
+      ahorrosAcumulados:ahorros.reduce((a,r)=>a+cents(r.ahorro_aportado),0)/100,
+      prestamosActivos:listas.activos.length,
+      montoTotalPrestado:Math.max(0,totalSolicitado-totalCapital)/100,
+      interesesAcumulados:totales.neto/100,
+      proximosPagos:listas.proximos.length,
+      pagosVencidos:listas.vencidos.length,
+      proximasRenovaciones:listas.renovaciones.length,
+      sobres:totales.sobres/100,
+      inversiones:totales.inversiones/100,
+      gastosGenerales:totales.gastos_generales/100,
+      sueldos:totales.sueldos/100,
+    },
+    listas
+  };
+}
+async function leerTodo(tabla,clave,select,signal) {
+  const filas = [];
+  let ultimo = null;
+  for (;;) {
+    const params = new URLSearchParams({select,order:clave+'.asc',limit:'500'});
+    if (ultimo !== null) params.set(clave,'gt.'+ultimo);
+    const r = await fetch(SUPABASE_URL+'/rest/v1/'+tabla+'?'+params,{
+      headers:{'Content-Type':'application/json',apikey:SUPABASE_ANON_KEY},
+      cache:'no-store',signal
+    });
+    if (!r.ok) throw new Error('No se pudo consultar '+tabla+' ('+r.status+').');
+    const bloque = await r.json();
+    if (!Array.isArray(bloque)) throw new Error('Respuesta inválida de '+tabla+'.');
+    if (!bloque.length) return filas;
+    filas.push(...bloque);
+    const siguiente = bloque[bloque.length-1][clave];
+    if (siguiente == null || String(siguiente) === String(ultimo)) throw new Error('No se pudo completar la consulta de '+tabla+'.');
+    ultimo = siguiente;
+  }
+}
+async function cargarDashboard(signal) {
+  const hoy = hoyMexico();
+  const [socios,ahorros,prestamos,pagos,afiliaciones] = await Promise.all([
+    leerTodo('socios','id_socio','id_socio,nombre,apellido_paterno,apellido_materno,miembro_desde,estatus',signal),
+    leerTodo('ahorros','id_ahorro','id_ahorro,ahorro_aportado',signal),
+    leerTodo('prestamos','id_prestamo','id_prestamo,id_socio,numero_prestamo_socio,estatus,eliminado,monto_solicitado,fecha_solicitud',signal),
+    // Leer cada pago junto a su reparto en la MISMA consulta, sin riesgo
+    // de tratar un pago recién distribuido como interés histórico.
+    leerTodo('pagos_prestamos','id_pago','id_pago,id_prestamo,id_socio,numero_pago,fecha_programada,fecha_pago,estatus,monto_pago,capital_pagado,interes_pagado,distribucion_intereses_pagos(interes_bruto,intereses_neto,sobres,inversiones,gastos_generales,sueldos)',signal),
+    leerTodo('pago_afiliaciones','id_afiliacion','id_afiliacion,id_socio,periodo_renovacion,fecha_hora,estatus,afiliacion_papeleria,monto_afiliacion_papeleria',signal)
+  ]);
+  return calcularDashboard({socios,ahorros,prestamos,pagos,afiliaciones},hoy);
+}
+const DETALLES = {
+  activos:{titulo:'Préstamos activos',modulo:'prestamos',destino:'Préstamos',fecha:'Fecha de solicitud',monto:'Monto solicitado',inicial:'monto-desc'},
+  proximos:{titulo:'Próximos pagos',modulo:'pagos',destino:'Pagos',fecha:'Fecha programada',monto:'Pago programado',inicial:'fecha-asc',nota:'Pagos pendientes de los siguientes 3 días, sin incluir hoy.'},
+  vencidos:{titulo:'Pagos vencidos',modulo:'pagos',destino:'Pagos',fecha:'Fecha programada',monto:'Pago pendiente',inicial:'fecha-asc',nota:'Pagos pendientes con fecha anterior a hoy.'},
+  renovaciones:{titulo:'Próximas renovaciones',modulo:'multas-renovaciones',destino:'Multas y Renovaciones',fecha:'Vencimiento',monto:'Última afiliación pagada',inicial:'fecha-asc',nota:'Vencimientos de hoy a los siguientes 30 días. El último importe es de referencia; el monto de renovación se captura en el módulo correspondiente.'}
+};
+function filtrarOrdenar(filas,busqueda,orden) {
+  const palabras = normalizar(busqueda).split(/\s+/).filter(Boolean);
+  const filtradas = filas.filter(f=>{
+    const texto = normalizar(f.nombre+' '+(f.idSocio??'')+' '+(f.prestamo??'')+' '+(f.numeroPrestamo??''));
+    return palabras.every(p=>texto.includes(p));
   });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [campo,sentido] = orden.split('-');
+  const dir = sentido==='desc' ? -1 : 1;
+  return filtradas.sort((a,b)=>{
+    let ordenado = 0;
+    if (campo === 'monto' || campo === 'fecha') {
+      const av = a[campo], bv = b[campo];
+      if (av==null || av==='') ordenado = bv==null || bv==='' ? 0 : 1;
+      else if (bv==null || bv==='') ordenado = -1;
+      else ordenado = dir*(campo==='monto' ? av-bv : String(av).localeCompare(String(bv)));
+    } else if (campo === 'socio') {
+      ordenado = dir*compararId(a.idSocio,b.idSocio);
+    } else if (campo === 'nombre') {
+      ordenado = dir*normalizar(a.nombre).localeCompare(normalizar(b.nombre),'es');
+    }
+    return ordenado || compararId(a.idSocio,b.idSocio) || compararId(a.key,b.key);
+  });
+}
 
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
+function DetalleDashboard({tipo,filas,cerrar,irAlModulo,puedeIr}) {
+  const detalle = DETALLES[tipo];
+  const [busqueda,setBusqueda] = useState('');
+  const [orden,setOrden] = useState(detalle.inicial);
+  const [pagina,setPagina] = useState(1);
+  const filtradas = useMemo(()=>filtrarOrdenar(filas,busqueda,orden),[filas,busqueda,orden]);
+  const paginas = Math.max(1,Math.ceil(filtradas.length/PAGE_SIZE));
+  const actual = Math.min(pagina,paginas);
+  const visibles = filtradas.slice((actual-1)*PAGE_SIZE,actual*PAGE_SIZE);
+  const esRenovacion = tipo==='renovaciones';
+  const esActivo = tipo==='activos';
+  const suma = filtradas.reduce((s,f)=>s+cents(f.monto),0)/100;
+  const sumaSaldo = esActivo ? filtradas.reduce((s,f)=>s+cents(f.saldo),0)/100 : 0;
+  useEffect(()=>{
+    const tecla = (e)=>{ if(e.key==='Escape') cerrar(); };
+    window.addEventListener('keydown',tecla);
+    return ()=>window.removeEventListener('keydown',tecla);
+  },[cerrar]);
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-3 md:p-6" role="dialog" aria-modal="true" aria-labelledby="detalle-dashboard-titulo">
+      <div className="w-full max-w-6xl max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-xl overflow-hidden">
+        <header className="p-4 md:p-6 border-b flex flex-wrap justify-between items-start gap-3">
+          <div>
+            <h2 id="detalle-dashboard-titulo" className="text-xl font-bold text-slate-900">{detalle.titulo}</h2>
+            <p className="text-sm text-slate-600 mt-1">{filas.length.toLocaleString('es-MX')} {esRenovacion?'socios':esActivo?'préstamos':'pagos'}</p>
+            {detalle.nota && <p className="text-xs text-slate-500 mt-1 max-w-2xl">{detalle.nota}</p>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {puedeIr && <button type="button" onClick={()=>irAlModulo(detalle.modulo)} title={'Abrir '+detalle.destino}
+              className="bg-blue-600 text-white rounded-xl px-4 py-2 font-semibold hover:bg-blue-700">Ir al módulo →</button>}
+            <button autoFocus type="button" onClick={cerrar} className="bg-slate-100 rounded-xl px-4 py-2 hover:bg-slate-200 text-slate-700">Cerrar</button>
+          </div>
+        </header>
+        <div className="px-4 md:px-6 pt-4 pb-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label className="block min-w-0">
+            <span className="text-sm text-slate-700 font-medium">Buscar socio</span>
+            <input type="search" value={busqueda} onChange={e=>{setBusqueda(e.target.value);setPagina(1);}}
+              placeholder="Nombre, apellidos o número de socio"
+              className="mt-1 block w-full border border-slate-200 bg-slate-50 rounded-xl px-3 py-2 text-sm"/>
+          </label>
+          <label className="block min-w-0">
+            <span className="text-sm text-slate-700 font-medium">Ordenar por</span>
+            <select value={orden} onChange={e=>{setOrden(e.target.value);setPagina(1);}}
+              className="mt-1 block w-full border border-slate-200 bg-white rounded-xl px-3 py-2 text-sm">
+              <option value="monto-desc">{esRenovacion?'Último importe: mayor a menor':'Monto: mayor a menor'}</option>
+              <option value="monto-asc">{esRenovacion?'Último importe: menor a mayor':'Monto: menor a mayor'}</option>
+              <option value="fecha-asc">Fecha: más antigua a más reciente</option>
+              <option value="fecha-desc">Fecha: más reciente a más antigua</option>
+              <option value="socio-asc">Número de socio: menor a mayor</option>
+              <option value="socio-desc">Número de socio: mayor a menor</option>
+              <option value="nombre-asc">Nombre: A a Z</option>
+              <option value="nombre-desc">Nombre: Z a A</option>
+            </select>
+          </label>
+        </div>
+        <div className="px-4 md:px-6 pb-3 flex flex-wrap gap-x-5 gap-y-1 text-sm text-slate-600">
+          <span><strong>{filtradas.length.toLocaleString('es-MX')}</strong> resultados</span>
+          {!esRenovacion && <span>{detalle.monto} total: <strong className="text-slate-900">{formatCurrency(suma)}</strong></span>}
+          {esActivo && <span>Capital pendiente total: <strong className="text-slate-900">{formatCurrency(sumaSaldo)}</strong></span>}
+        </div>
+        <div className="overflow-auto min-h-0 flex-1 px-4 md:px-6">
+          {!filtradas.length ? (
+            <p className="py-10 text-center text-slate-500">{filas.length?'No se encontraron coincidencias.':'No hay registros para esta tarjeta.'}</p>
+          ) : (
+            <table className="w-full text-sm text-left whitespace-nowrap">
+              <thead className="sticky top-0 bg-slate-50 text-slate-700">
+                <tr>
+                  <th scope="col" className="p-3">No. socio</th>
+                  <th scope="col" className="p-3">Nombre completo</th>
+                  {!esRenovacion && <th scope="col" className="p-3">Préstamo</th>}
+                  {!esActivo && !esRenovacion && <th scope="col" className="p-3">No. pago</th>}
+                  <th scope="col" className="p-3">{detalle.fecha}</th>
+                  {!esActivo && <th scope="col" className="p-3">Días</th>}
+                  {!esActivo && !esRenovacion && <th scope="col" className="p-3 text-right">Monto del préstamo</th>}
+                  <th scope="col" className="p-3 text-right">{detalle.monto}</th>
+                  {esActivo && <th scope="col" className="p-3 text-right">Capital pendiente</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {visibles.map(f=>(
+                  <tr key={f.key} className="border-b border-slate-100 hover:bg-slate-50">
+                    <td className="p-3 text-slate-700 tabular-nums">{f.idSocio??'—'}</td>
+                    <td className="p-3 font-medium text-slate-900 whitespace-normal min-w-[180px]">{f.nombre}</td>
+                    {!esRenovacion && <td className="p-3">
+                      <span className="font-medium">#{f.prestamo??'—'}</span>
+                      {f.numeroPrestamo != null && <span className="block text-xs text-slate-500">Préstamo del socio: {f.numeroPrestamo}</span>}
+                    </td>}
+                    {!esActivo && !esRenovacion && <td className="p-3">{f.numeroPago??'—'}</td>}
+                    <td className="p-3">{mostrarFecha(f.fecha)}</td>
+                    {!esActivo && <td className="p-3"><span className={tipo==='vencidos'?'text-red-700 font-medium':'text-slate-600'}>
+                      {tipo==='vencidos'?Math.abs(f.dias)+' de atraso':f.dias===0?'Hoy':f.dias+' restantes'}
+                    </span></td>}
+                    {!esActivo && !esRenovacion && <td className="p-3 text-right tabular-nums">{f.montoPrestamo==null?'—':formatCurrency(f.montoPrestamo)}</td>}
+                    <td className="p-3 text-right font-semibold tabular-nums">{f.monto==null?'—':formatCurrency(f.monto)}</td>
+                    {esActivo && <td className="p-3 text-right font-semibold text-slate-700 tabular-nums">{formatCurrency(f.saldo)}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t px-4 md:px-6 py-4">
+          <p className="text-sm text-slate-600">{filtradas.length?((actual-1)*PAGE_SIZE+1)+'–'+Math.min(actual*PAGE_SIZE,filtradas.length):'0'} de {filtradas.length} registros</p>
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={actual===1} onClick={()=>setPagina(actual-1)} className="px-3 py-2 rounded-lg border border-slate-200 disabled:opacity-40">Anterior</button>
+            <span className="text-sm tabular-nums">Página {actual} de {paginas}</span>
+            <button type="button" disabled={actual>=paginas} onClick={()=>setPagina(actual+1)} className="px-3 py-2 rounded-lg border border-slate-200 disabled:opacity-40">Siguiente</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}
 
-  async function fetchJSON(url, extraHeaders = {}) {
-    const r = await fetch(url, {
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        Range: '0-999999',
-        ...extraHeaders,
-      },
-    });
-    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-    return r.json();
-  }
 
-  async function fetchCount(url) {
-    const r = await fetch(url, {
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        Prefer: 'count=exact',
-        'Range-Unit': 'items',
-        Range: '0-0',
-      },
-    });
-    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-    const cr = r.headers.get('content-range') || '0/0';
-    return parseInt(cr.split('/')[1] || '0', 10);
-  }
+const DashboardMain = ({onNavigate,canNavigate}) => {
+  const [datos,setDatos] = useState(null);
+  const [loading,setLoading] = useState(true);
+  const [refreshing,setRefreshing] = useState(false);
+  const [error,setError] = useState('');
+  const [revision,setRevision] = useState(0);
+  const [detalle,setDetalle] = useState(null);
+  const cerrarDetalle = useCallback(()=>setDetalle(null),[]);
 
-  // Helpers de fecha para renovaciones
-  const addYears = (date, n) => {
-    const d = new Date(date);
-    d.setFullYear(d.getFullYear() + n);
-    return d;
-  };
-  const subDays = (date, n) => {
-    const d = new Date(date);
-    d.setDate(d.getDate() - n);
-    return d;
-  };
-
-  const fetchDashboardData = async () => {
+  useEffect(()=>{
+    let activo=true, ocupado=false;
+    const controller=new AbortController();
     setLoading(true);
-    setError(null);
-    try {
-      // 1) Total socios
-      const socios = await fetchJSON(`${SUPABASE_URL}/rest/v1/socios?select=id_socio`);
-      const totalSocios = socios.length;
+    const actualizar = async ()=>{
+      if (ocupado || !activo) return;
+      ocupado=true;
+      setRefreshing(true);
+      try {
+        const resultado=await cargarDashboard(controller.signal);
+        if (activo) { setDatos(resultado); setError(''); }
+      } catch(e) {
+        if (activo && e.name!=='AbortError') setError(e.message || 'No fue posible consultar el tablero.');
+      } finally {
+        ocupado=false;
+        if (activo) { setLoading(false); setRefreshing(false); }
+      }
+    };
+    const visible=()=>{ if(document.visibilityState==='visible') actualizar(); };
+    actualizar();
+    const timer=setInterval(visible,60000);
+    window.addEventListener('focus',visible);
+    window.addEventListener('legacy:pago-registrado',actualizar);
+    document.addEventListener('visibilitychange',visible);
+    return ()=>{
+      activo=false;
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener('focus',visible);
+      window.removeEventListener('legacy:pago-registrado',actualizar);
+      document.removeEventListener('visibilitychange',visible);
+    };
+  },[revision]);
 
-      // 2) Ahorros acumulados = suma(>0) - suma(|<0|)
-      const pos = await fetchJSON(`${SUPABASE_URL}/rest/v1/ahorros?select=ahorro_aportado&ahorro_aportado=gt.0`);
-      const neg = await fetchJSON(`${SUPABASE_URL}/rest/v1/ahorros?select=ahorro_aportado&ahorro_aportado=lt.0`);
-      const sumaPos = pos.reduce((s, r) => s + (parseFloat(r.ahorro_aportado) || 0), 0);
-      const sumaNegAbs = neg.reduce((s, r) => {
-        const v = parseFloat(r.ahorro_aportado) || 0;
-        return s + (v < 0 ? Math.abs(v) : 0);
-      }, 0);
-      const ahorrosAcumulados = sumaPos - sumaNegAbs;
-
-      // 3) Préstamos activos y total prestado neto (solicitado - capital_pagado) + intereses acumulados
-      const prestamos = await fetchJSON(`${SUPABASE_URL}/rest/v1/prestamos?select=estatus,monto_solicitado`);
-      const prestamosActivos = prestamos.filter(p => p.estatus === 'activo').length;
-      const totalSolicitado = prestamos.reduce((s, p) => s + (parseFloat(p.monto_solicitado) || 0), 0);
-
-      const pagos = await fetchJSON(`${SUPABASE_URL}/rest/v1/pagos_prestamos?select=capital_pagado,interes_pagado`);
-      const totalCapitalPagado = pagos.reduce((s, r) => s + (parseFloat(r.capital_pagado) || 0), 0);
-      const interesesAcumulados = pagos.reduce((s, r) => s + (parseFloat(r.interes_pagado) || 0), 0);
-      const montoTotalPrestado = Math.max(0, totalSolicitado - totalCapitalPagado);
-
-      // 4) Próximos pagos (siguientes 3 días) y Pagos vencidos (antes de hoy) con estatus pendiente
-      const now = new Date();
-      const today = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
-      const d1 = new Date(now); d1.setDate(now.getDate()+1);
-      const d2 = new Date(now); d2.setDate(now.getDate()+2);
-      const d3 = new Date(now); d3.setDate(now.getDate()+3);
-      const s1 = `${d1.getFullYear()}-${String(d1.getMonth()+1).padStart(2,'0')}-${String(d1.getDate()).padStart(2,'0')}`;
-      const s2 = `${d2.getFullYear()}-${String(d2.getMonth()+1).padStart(2,'0')}-${String(d2.getDate()).padStart(2,'0')}`;
-      const s3 = `${d3.getFullYear()}-${String(d3.getMonth()+1).padStart(2,'0')}-${String(d3.getDate()).padStart(2,'0')}`;
-
-      const proximosPagos = await fetchCount(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?or=(fecha_programada.eq.${s1},fecha_programada.eq.${s2},fecha_programada.eq.${s3})&estatus=eq.pendiente&select=id_pago`
-      );
-      const pagosVencidos = await fetchCount(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?fecha_programada=lt.${today}&estatus=eq.pendiente&select=id_pago`
-      );
-
-      // 5) NUEVO: Próximas Renovaciones (30 días antes del aniversario del siguiente año, excluir si ya pagó afiliación)
-      const sociosRen = await fetchJSON(`${SUPABASE_URL}/rest/v1/socios?select=id_socio,nombre,apellido_paterno,apellido_materno,miembro_desde,estatus`);
-      const pagosAf = await fetchJSON(`${SUPABASE_URL}/rest/v1/pago_afiliaciones?select=id_socio,estatus`);
-      const pagosSet = new Set(
-        (pagosAf || [])
-          .filter(p => String(p.estatus || '').toUpperCase() === 'AFILIACION PAGADA')
-          .map(p => p.id_socio)
-      );
-
-      const hoy = new Date();
-      const proximasRenovacionesCount = (sociosRen || [])
-        .filter(s => s.estatus !== false && s.miembro_desde) // activos y con fecha
-        .map(s => {
-          const base = new Date(s.miembro_desde);
-          // siguiente aniversario respecto al año actual
-          let nextAnniv = new Date(base);
-          nextAnniv.setFullYear(hoy.getFullYear());
-          if (nextAnniv < hoy) nextAnniv = addYears(nextAnniv, 1);
-          const apareceDesde = subDays(nextAnniv, 30);
-          return { id_socio: s.id_socio, apareceDesde, nextAnniv };
-        })
-        .filter(row => hoy >= row.apareceDesde && !pagosSet.has(row.id_socio))
-        .length;
-
-      setStats({
-        totalSocios,
-        ahorrosAcumulados,
-        prestamosActivos,
-        montoTotalPrestado,
-        interesesAcumulados,
-        proximosPagos,
-        pagosVencidos,
-        proximasRenovaciones: proximasRenovacionesCount,
-      });
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setLoading(false);
+  const stats = datos?.stats || {
+    totalSocios:0,ahorrosAcumulados:0,prestamosActivos:0,montoTotalPrestado:0,
+    interesesAcumulados:0,proximosPagos:0,pagosVencidos:0,proximasRenovaciones:0,
+    sobres:0,inversiones:0,gastosGenerales:0,sueldos:0
+  };
+  const irAlModulo = (modulo)=>{
+    if (typeof onNavigate==='function' && (!canNavigate || canNavigate(modulo))) {
+      cerrarDetalle();
+      onNavigate(modulo);
     }
   };
-
-  const formatCurrency = (v) =>
-    new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(v || 0);
-
   const dashboardCards = [
     {
       title: 'Socios registrados',
@@ -178,6 +455,7 @@ const DashboardMain = () => {
     },
     {
       title: 'Préstamos activos',
+      detalle: 'activos',
       value: stats.prestamosActivos.toLocaleString(),
       icon: (
         <svg className="w-8 h-8 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -199,7 +477,8 @@ const DashboardMain = () => {
       textColor: 'text-purple-800',
     },
     {
-      title: 'Intereses acumulados al día de hoy',
+      title: 'Intereses netos acumulados al día de hoy',
+      nota: 'Incluye intereses históricos sin distribución',
       value: formatCurrency(stats.interesesAcumulados),
       icon: (
         <svg className="w-8 h-8 text-sky-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -211,6 +490,7 @@ const DashboardMain = () => {
     },
     {
       title: 'Próximos pagos',
+      detalle: 'proximos',
       value: stats.proximosPagos.toLocaleString(),
       icon: (
         <svg className="w-8 h-8 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -222,6 +502,7 @@ const DashboardMain = () => {
     },
     {
       title: 'Pagos vencidos',
+      detalle: 'vencidos',
       value: stats.pagosVencidos.toLocaleString(),
       icon: (
         <svg className="w-8 h-8 text-fuchsia-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -231,9 +512,9 @@ const DashboardMain = () => {
       bgColor: 'bg-fuchsia-100',
       textColor: 'text-fuchsia-800',
     },
-    // NUEVA TARJETA:
     {
       title: 'Próximas Renovaciones',
+      detalle: 'renovaciones',
       value: stats.proximasRenovaciones.toLocaleString(),
       icon: (
         <svg className="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -243,42 +524,108 @@ const DashboardMain = () => {
       bgColor: 'bg-blue-100',
       textColor: 'text-blue-800',
     },
+    {
+      title: 'Sobres',
+      value: formatCurrency(stats.sobres),
+      nota: 'Acumulado de intereses distribuidos',
+      icon: (
+        <svg className="w-8 h-8 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h18v14H3V7zm0 0l9 7 9-7M5 7V3h14v4" />
+        </svg>
+      ),
+      bgColor: 'bg-teal-100',
+      textColor: 'text-teal-800',
+    },
+    {
+      title: 'Inversiones',
+      value: formatCurrency(stats.inversiones),
+      nota: 'Acumulado de intereses distribuidos',
+      icon: (
+        <svg className="w-8 h-8 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 19h18M4 15l5-5 4 4 7-9m-5 0h5v5" />
+        </svg>
+      ),
+      bgColor: 'bg-indigo-100',
+      textColor: 'text-indigo-800',
+    },
+    {
+      title: 'Gastos generales',
+      value: formatCurrency(stats.gastosGenerales),
+      nota: 'Acumulado de intereses distribuidos',
+      icon: (
+        <svg className="w-8 h-8 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 3h12v18l-3-2-3 2-3-2-3 2V3zm3 5h6m-6 4h6m-6 4h4" />
+        </svg>
+      ),
+      bgColor: 'bg-rose-100',
+      textColor: 'text-rose-800',
+    },
+    {
+      title: 'Sueldos',
+      value: formatCurrency(stats.sueldos),
+      nota: 'Acumulado de intereses distribuidos',
+      icon: (
+        <svg className="w-8 h-8 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h18v14H3V7zm5 0V4h8v3M3 13h18M10 13v2h4v-2" />
+        </svg>
+      ),
+      bgColor: 'bg-emerald-100',
+      textColor: 'text-emerald-800',
+    },
   ];
 
-  return (
-  <div className="p-3 md:p-6 space-y-8 bg-slate-50 min-h-full">
-    
 
-    <div className="text-center">
+  return (
+    <div className="p-3 md:p-6 space-y-8 bg-slate-50 min-h-full">
+      <div className="text-center">
         <h1 className="text-4xl font-extrabold text-slate-900 mb-2">Panel de Control Financiero</h1>
         <p className="text-xl text-slate-600">Resumen ejecutivo de tus operaciones</p>
       </div>
-
       {loading && (
-        <div className="flex justify-center items-center h-64">
-          <div className="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-blue-500"></div>
+        <div className="flex justify-center items-center h-64" role="status">
+          <div className="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-blue-500"/>
           <p className="ml-4 text-slate-700 text-lg">Cargando datos...</p>
         </div>
       )}
-
       {error && !loading && (
-        <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-xl" role="alert">
-          <strong className="font-bold">¡Error!</strong> <span className="sm:inline"> {error}</span>
+        <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-xl flex flex-wrap justify-between items-center gap-3" role="alert">
+          <span><strong>No se pudo actualizar el tablero.</strong> {error}</span>
+          <button type="button" onClick={()=>setRevision(r=>r+1)} className="bg-white rounded-lg px-3 py-2">Reintentar</button>
         </div>
       )}
-
-      {!loading && !error && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          {dashboardCards.map((card, i) => (
-            <div key={i} className={`relative ${card.bgColor} rounded-2xl shadow-lg p-6 hover:scale-105 hover:shadow-xl transition`}>
-              <div className="flex items-center justify-between mb-4">
-                <h3 className={`text-lg font-semibold ${card.textColor}`}>{card.title}</h3>
-                <div className="p-2 rounded-full bg-white/30">{card.icon}</div>
-              </div>
-              <p className={`text-4xl font-bold ${card.textColor}`}>{card.value}</p>
-            </div>
-          ))}
-        </div>
+      {!loading && !error && datos && (
+        <>
+          <div className="flex items-center justify-end gap-3">
+            {refreshing && <span role="status" className="text-xs text-slate-500">Actualizando...</span>}
+            <button type="button" disabled={refreshing} onClick={()=>setRevision(r=>r+1)}
+              className="px-4 py-2 text-sm rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-50">Actualizar</button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+            {dashboardCards.map(card=>{
+              const contenido = (
+                <>
+                  <div className="flex items-center justify-between gap-2 mb-4">
+                    <h3 className={'text-lg font-semibold '+card.textColor}>{card.title}</h3>
+                    <div className="p-2 rounded-full bg-white/30 shrink-0">{card.icon}</div>
+                  </div>
+                  <p className={'text-3xl xl:text-4xl font-bold tabular-nums break-words '+card.textColor}>{card.value}</p>
+                  {card.nota && <p className={'mt-2 text-xs '+card.textColor}>{card.nota}</p>}
+                  {card.detalle && <p className={'mt-3 text-sm font-semibold '+card.textColor}>Ver listado →</p>}
+                </>
+              );
+              const clases='relative '+card.bgColor+' rounded-2xl shadow-lg p-6 min-w-0';
+              return card.detalle ? (
+                <button type="button" key={card.title} onClick={()=>setDetalle(card.detalle)}
+                  className={clases+' text-left hover:-translate-y-1 hover:shadow-xl transition focus:outline-none focus:ring-2 focus:ring-blue-500'}>
+                  {contenido}
+                </button>
+              ) : <div key={card.title} className={clases}>{contenido}</div>;
+            })}
+          </div>
+          {detalle && <DetalleDashboard key={detalle} tipo={detalle} filas={datos.listas[detalle]}
+            cerrar={cerrarDetalle} irAlModulo={irAlModulo}
+            puedeIr={typeof onNavigate==='function' && (!canNavigate || canNavigate(DETALLES[detalle].modulo))}/>}
+        </>
       )}
     </div>
   );
