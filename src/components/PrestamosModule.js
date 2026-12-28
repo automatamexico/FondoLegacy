@@ -1,3 +1,5 @@
+import EstadoOrigenPago from './EstadoOrigenPago';
+import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, nombreCuota } from '../utils/foliosPagos';
 import CompensacionAhorroModal, {etiquetaPago} from './CompensacionAhorroModal';
 import { ProtectedImage, ProtectedFrame } from './ProtectedAsset';
 import { authenticatedFetch as fetch } from '../supabaseClient';
@@ -1305,13 +1307,10 @@ return {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(
-       `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&order=fecha_programada.asc&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota`,
-        { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
-      );
-      if (!response.ok) throw new Error('Error al cargar historial de pagos del préstamo');
-      const data = await response.json();
-      setHistorialPagosPrestamo(data);
+      const data = await leerPagosCompletos(fetch,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota`,
+        {apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${SUPABASE_ANON_KEY}`});
+      setHistorialPagosPrestamo(await cargarFoliosPagos(data.sort((a,b)=>String(a.fecha_programada).localeCompare(String(b.fecha_programada))||Number(a.id_pago)-Number(b.id_pago))));
       await checkAndMarkLiquidado(prestamo.id_prestamo);
     } catch (err) {
       setError(err.message);
@@ -5827,7 +5826,7 @@ const fechaShow =
                     return (
                       <div
                         key={pago.id_pago}
-                        className="border border-slate-200 rounded-xl bg-slate-50 p-4 space-y-3"
+                        className={`border rounded-xl p-4 space-y-3 ${esCompensacionPago(pago)?'bg-red-50 border-red-200':'bg-slate-50 border-slate-200'}`}
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div>
@@ -5836,21 +5835,11 @@ const fechaShow =
                             </p>
 
                            <p className="font-bold text-slate-900">
-  {etiquetaPago(pago)}
+  {pago.clase_pago==='abono_parcial'?nombreCuota(pago):etiquetaPago(pago)}
 </p>
                           </div>
 
-                          <span
-                            className={`px-3 py-1 rounded-full text-xs font-medium ${
-                              pagado
-                                ? 'bg-green-100 text-green-700'
-                                : 'bg-yellow-100 text-yellow-700'
-                            }`}
-                          >
-                            {pagado
-                              ? 'Pagado'
-                              : 'Pendiente'}
-                          </span>
+                          <EstadoOrigenPago pago={pago}/>
                         </div>
 
                         <div>
@@ -6008,10 +5997,10 @@ const fechaShow =
                         return (
                           <tr
                             key={pago.id_pago}
-                            className="border-b border-slate-100 hover:bg-slate-50"
+                            className={`border-b border-slate-100 ${esCompensacionPago(pago)?'bg-red-50':'hover:bg-slate-50'}`}
                           >
                             <td className="py-3 px-3">
-                              {etiquetaPago(pago)}
+                              {pago.clase_pago==='abono_parcial'?nombreCuota(pago):etiquetaPago(pago)}
                             </td>
 
                             <td className="py-3 px-3">
@@ -6050,17 +6039,7 @@ const fechaShow =
                             </td>
 
                             <td className="py-3 px-3">
-                              <span
-                                className={`px-3 py-1 rounded-full text-xs font-medium ${
-                                  pagado
-                                    ? 'bg-green-100 text-green-700'
-                                    : 'bg-yellow-100 text-yellow-700'
-                                }`}
-                              >
-                                {pagado
-                                  ? 'Pagado'
-                                  : 'Pendiente'}
-                              </span>
+                              <EstadoOrigenPago pago={pago}/>
                             </td>
 
                             <td className="py-3 px-3">
