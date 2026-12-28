@@ -1,6 +1,6 @@
 import {CompensacionesHistorial} from './CompensacionAhorroModal';
-import { authenticatedFetch as fetch } from '../supabaseClient';
-import React, { useState } from 'react';
+import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
+import React, { useState, useEffect } from 'react';
 
 const SUPABASE_URL =
   'https://ubfkhtkmlvutwdivmoff.supabase.co';
@@ -10,7 +10,10 @@ const SUPABASE_ANON_KEY =
 
 
 const AuditoriaPrestamosModule = () => {
-  const [verComp,setVerComp]=useState(false);
+  const [verComp,setVerComp]=useState(null);
+  const [paginaComp,setPaginaComp]=useState(0);
+  const [revisionComp,setRevisionComp]=useState(0);
+  const [datosComp,setDatosComp]=useState(null);
 
   // ======================================================
   // ==================== USUARIO ==========================
@@ -846,6 +849,7 @@ const confirmarRestaurarPrestamo = async () => {
   const limpiarBusqueda = () => {
 
   setTerminoBuscar('');
+  setPaginaComp(0);
 
   setFiltroAccion('TODOS');
 
@@ -884,6 +888,8 @@ const confirmarRestaurarPrestamo = async () => {
 
     const textoSocio = [
       mov.id_socio,
+      mov.id_prestamo,
+      mov.numero_prestamo_socio,
       mov.socio_nombre,
       mov.socio_apellido_paterno,
       mov.socio_apellido_materno,
@@ -912,6 +918,33 @@ const confirmarRestaurarPrestamo = async () => {
   // ======================================================
   // ================= PANTALLA PIN ========================
   // ======================================================
+
+  const mostrarCompensaciones=filtroAccion==='TODOS'||filtroAccion==='COMPENSACION';
+  const terminoComp=terminoBuscar.trim();
+  const claveComp=JSON.stringify([terminoComp,paginaComp,revisionComp,mostrarCompensaciones]);
+  const resultadoComp=datosComp?.clave===claveComp?datosComp:null;
+  const cargandoComp=mostrarCompensaciones&&(!resultadoComp||resultadoComp.cargando);
+
+  useEffect(()=>{
+    if(!autorizado||!mostrarCompensaciones)return undefined;
+    const ctrl=new AbortController();
+    setDatosComp({clave:claveComp,cargando:true,filas:[],total:0,error:''});
+    const timer=window.setTimeout(async()=>{
+      try{
+        const {data,error}=await supabase.rpc('legacy_comp_folios_historial',{
+          p_socio:null,p_offset:paginaComp*20,p_limite:20,p_busqueda:terminoComp,
+          p_modalidad:null,p_estado:null,p_desde:null,p_hasta:null
+        }).abortSignal(ctrl.signal);
+        if(ctrl.signal.aborted)return;
+        if(error)throw new Error(error.message||'Consulta de compensaciones no disponible.');
+        if(!data||!Array.isArray(data.filas))throw new Error('Respuesta de compensaciones inválida.');
+        setDatosComp({clave:claveComp,cargando:false,filas:data.filas,total:Number(data.total)||0,error:''});
+      }catch(e){
+        if(!ctrl.signal.aborted)setDatosComp({clave:claveComp,cargando:false,filas:[],total:0,error:e.message||'No se pudo consultar.'});
+      }
+    },250);
+    return ()=>{window.clearTimeout(timer);ctrl.abort();};
+  },[autorizado,mostrarCompensaciones,claveComp,paginaComp,terminoComp]);
 
   if (!autorizado) {
 
@@ -1025,7 +1058,7 @@ const confirmarRestaurarPrestamo = async () => {
     <div className="p-4 md:p-6 space-y-6">
 
 
-      {verComp&&<CompensacionesHistorial alCerrar={()=>setVerComp(false)}/>}
+      {verComp&&<CompensacionesHistorial folioInicial={verComp.folio||''} idInicial={verComp.id||null} alCerrar={()=>{setVerComp(null);setPaginaComp(0);setRevisionComp(v=>v+1);}}/>}
       {/* ENCABEZADO */}
 
       <div>
@@ -1045,20 +1078,20 @@ const confirmarRestaurarPrestamo = async () => {
       </div>
 
 
-      <button type="button" className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-semibold" onClick={()=>setVerComp(true)}>Compensaciones de ahorro</button>
+      <button type="button" className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-semibold" onClick={()=>setVerComp({folio:terminoBuscar.trim()})}>Compensaciones de ahorro</button>
      {/* BUSCADOR */}
 
 <div className="bg-white border border-slate-200 rounded-2xl p-4 md:p-6">
 
   <label className="block text-sm font-semibold text-slate-700 mb-2">
 
-    Buscar socio
+    Buscar socio, préstamo o folio
 
   </label>
 
   <p className="text-xs text-slate-500 mb-3">
 
-    Puede buscar por ID de socio, nombre o apellidos.
+    Busca por nombre, apellidos, ID de socio, número de préstamo o folio de compensación.
 
   </p>
 
@@ -1068,7 +1101,9 @@ const confirmarRestaurarPrestamo = async () => {
     <input
       type="text"
       value={terminoBuscar}
+      maxLength={200}
       onChange={(e) => {
+        setPaginaComp(0);
 
         setTerminoBuscar(
           e.target.value
@@ -1077,7 +1112,7 @@ const confirmarRestaurarPrestamo = async () => {
         setError('');
 
       }}
-      placeholder="Ejemplo: 35, Enrique, Peña Nieto..."
+      placeholder="Ejemplo: 35, nombre, COMP-003-ADC..."
       className="flex-1 border border-slate-300 rounded-xl px-4 py-3"
     />
 
@@ -1097,15 +1132,8 @@ const confirmarRestaurarPrestamo = async () => {
 
   <div className="mt-3 text-xs text-slate-500">
 
-    Mostrando{' '}
-    <strong>
-      {movimientosFiltrados.length}
-    </strong>{' '}
-    de{' '}
-    <strong>
-      {movimientos.length}
-    </strong>{' '}
-    movimientos.
+    Bitácora de préstamos: <strong>{movimientosFiltrados.length}</strong> de <strong>{movimientos.length}</strong> movimientos cargados.
+    {mostrarCompensaciones&&<span> · Compensaciones: {cargandoComp?'buscando…':resultadoComp.error?'consulta no disponible':<strong>{resultadoComp.total} coincidencias</strong>}</span>}
 
   </div>
 
@@ -1113,8 +1141,7 @@ const confirmarRestaurarPrestamo = async () => {
 
       {/* FILTROS */}
 
-      {busquedaRealizada &&
-       movimientos.length > 0 && (
+      {busquedaRealizada && (
 
         <div className="flex gap-2 flex-wrap">
 
@@ -1123,14 +1150,13 @@ const confirmarRestaurarPrestamo = async () => {
             ['MODIFICADO_CORRIDA', 'Modificaciones'],
             ['CANCELADO', 'Cancelaciones'],
             ['RESTAURADO', 'Restauraciones'],
+            ['COMPENSACION', 'Compensaciones'],
           ].map(([valor, texto]) => (
 
             <button
               key={valor}
               type="button"
-              onClick={() =>
-                setFiltroAccion(valor)
-              }
+              onClick={()=>{setFiltroAccion(valor);setPaginaComp(0);}}
               className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
                 filtroAccion === valor
                   ? 'bg-blue-600 text-white'
@@ -1149,10 +1175,56 @@ const confirmarRestaurarPrestamo = async () => {
       )}
 
 
+      {/* COMPENSACIONES: resultados del mismo buscador principal, con paginación real */}
+      {mostrarCompensaciones && (
+        <>
+          {cargandoComp ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 text-sm text-slate-600">Buscando compensaciones de ahorro...</div>
+          ) : resultadoComp.error ? (
+            <div role="alert" className="bg-red-50 border border-red-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-red-700">No se pudieron consultar las compensaciones: {resultadoComp.error}</p>
+              <button type="button" onClick={()=>setRevisionComp(v=>v+1)} className="px-3 py-2 bg-white border rounded-lg text-sm">Reintentar</button>
+            </div>
+          ) : resultadoComp.filas.length > 0 ? (
+            <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <div className="p-4 md:p-5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100">
+                <h3 className="font-bold text-slate-900">Compensaciones de ahorro</h3>
+                <span className="text-xs text-slate-500">{resultadoComp.total} coincidencias</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 text-slate-700"><tr>{['Fecha / folio','Socio / préstamo','Modalidad','Monto','Responsable','Estatus','Detalle'].map(h=><th key={h} className={'px-4 py-3 whitespace-nowrap '+(h==='Monto'?'text-right':'')}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {resultadoComp.filas.map(r=>(
+                      <tr key={r.id} className="border-t border-slate-100">
+                        <td className="px-4 py-3 whitespace-nowrap"><p className="text-xs text-slate-500">{formatFechaHora(r.registrado_en)}</p><p className="font-semibold text-slate-900">{r.folio_compensacion}</p></td>
+                        <td className="px-4 py-3"><p className="font-medium">{r.socio_nombre}</p><p className="text-xs text-slate-500">Socio #{r.id_socio} · Préstamo #{r.id_prestamo}</p></td>
+                        <td className="px-4 py-3">{r.modalidad==='capital'?'Abono a capital':'Pago de cuotas con ahorro'}</td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">{formatCurrency(r.monto)}</td>
+                        <td className="px-4 py-3">{r.actor_nombre} · Admin #{r.actor_usuario}</td>
+                        <td className="px-4 py-3"><span className={'px-2 py-1 rounded-full text-xs font-semibold whitespace-nowrap '+(r.estado==='aplicado'?'bg-emerald-50 text-emerald-800':r.estado==='cancelado'?'bg-red-50 text-red-800':'bg-amber-50 text-amber-800')}>{r.estado==='aplicado'?'Aplicado':r.estado==='cancelado'?'Cancelado':'Pendiente'}</span></td>
+                        <td className="px-4 py-3"><button type="button" onClick={()=>setVerComp({id:r.id,folio:r.folio_compensacion})} className="px-3 py-2 rounded-lg border border-emerald-200 text-emerald-700 font-semibold whitespace-nowrap">Ver detalle</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="p-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+                <span>Página {paginaComp+1} de {Math.max(1,Math.ceil(resultadoComp.total/20))} · 20 por página</span>
+                <div className="flex gap-2">
+                  <button type="button" disabled={paginaComp===0} onClick={()=>setPaginaComp(p=>Math.max(0,p-1))} className="border rounded-lg px-3 py-2 disabled:opacity-40">Anterior</button>
+                  <button type="button" disabled={(paginaComp+1)*20>=resultadoComp.total} onClick={()=>setPaginaComp(p=>p+1)} className="border rounded-lg px-3 py-2 disabled:opacity-40">Siguiente</button>
+                </div>
+              </div>
+            </section>
+          ) : null}
+        </>
+      )}
+
       {/* SIN RESULTADOS */}
 
-      {busquedaRealizada &&
-       movimientos.length === 0 && (
+      {busquedaRealizada && movimientosFiltrados.length===0 &&
+       (!mostrarCompensaciones||(!cargandoComp&&!resultadoComp.error&&resultadoComp.total===0)) && (
 
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
 
@@ -1162,7 +1234,7 @@ const confirmarRestaurarPrestamo = async () => {
 
           <p className="font-semibold text-slate-800">
 
-            No existen movimientos de auditoría para este socio.
+            No se encontraron movimientos que coincidan con la búsqueda.
 
           </p>
 
