@@ -27,14 +27,16 @@ export function calcularBasePago(monto, prestamo, cuota) {
   if (!prestamo) throw new Error('No se encontró la información del préstamo.');
   const pago = decimalExacto(monto);
   if (pago.n <= 0n || (pago.n * 100n) % pago.d !== 0n) throw new Error('Indica un monto válido, con máximo dos decimales.');
-  const principal = decimalExacto(prestamo.monto_solicitado);
-  const tasa = decimalExacto(prestamo.interes);
   const total = numeroSeguro(pago.n * 100n / pago.d);
-  // Misma fórmula de ambos módulos: interés por periodo = principal * tasa / 100.
-  // Trabajar en centavos evita modificar el capital por errores de coma flotante.
-  const interesPeriodo = redondearDivision(principal.n * tasa.n, principal.d * tasa.d);
-  const previsto = cuota?.interes_programado==null ? interesPeriodo : (()=>{const p=decimalExacto(cuota.interes_programado);return redondearDivision(p.n*100n,p.d);})();
-  const interes = numeroSeguro(previsto < BigInt(total) ? previsto : BigInt(total));
+  if (cuota?.interes_programado == null || cuota?.monto_pago == null)
+    throw new Error('Esta cuota no tiene desglose validado. No se puede cobrar hasta conciliarla.');
+  const imp=decimalExacto(cuota.monto_pago);
+  if (pago.n * imp.d !== imp.n * pago.d)
+    throw new Error('El pago ordinario debe cubrir el importe exacto de la cuota. Para parcialidades, usa compensaciones con ahorro.');
+  const p=decimalExacto(cuota.interes_programado);
+  if ((p.n*100n)%p.d!==0n) throw new Error('Interés programado inválido.');
+  const interes=numeroSeguro(p.n*100n/p.d);
+  if(interes>total) throw new Error('El interés excede la cuota. No se puede registrar.');
   return { total, interes, capital: total - interes };
 }
 
