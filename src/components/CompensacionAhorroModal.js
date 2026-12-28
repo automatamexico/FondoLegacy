@@ -145,6 +145,10 @@ function crearPdfCompensacion(plan,socio){
   headStyles:{fillColor:verde,textColor:'#FFFFFF',fontStyle:'bold'},
   alternateRowStyles:{fillColor:'#EDF6EF'}
  };
+ // AutoTable aplica columnStyles al cuerpo; igualar los encabezados numéricos expresamente.
+ const alinearEncabezados=desde=>({section,column,cell})=>{
+  if(section==='head'&&column.index>=desde)cell.styles.halign='right';
+ };
  const titulo=esCapital?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro';
  const nombre=[socio?.nombre,socio?.apellido_paterno,socio?.apellido_materno].filter(Boolean).join(' ')||'Nombre no disponible';
  const fechaPlan=date(plan.fecha);
@@ -157,6 +161,7 @@ function crearPdfCompensacion(plan,socio){
  doc.text('Modalidad: '+(esCapital?'Abono directo a capital':'Pago de cuotas con ahorro'),margen,y);y+=15;
  doc.text('Importes expresados en pesos mexicanos (MXN).',margen,y);y+=11;
  doc.autoTable({...baseTabla,startY:y,
+  didParseCell:alinearEncabezados(1),
   head:[['Concepto','Antes','Después']],
   body:[
    ['Ahorro disponible del socio',money(plan.ahorro_antes),money(plan.ahorro_despues)],
@@ -166,6 +171,7 @@ function crearPdfCompensacion(plan,socio){
   columnStyles:{0:{cellWidth:ancho-230},1:{cellWidth:115,halign:'right'},2:{cellWidth:115,halign:'right',fontStyle:'bold'}}
  });
  doc.autoTable({...baseTabla,startY:doc.lastAutoTable.finalY+12,
+  didParseCell:alinearEncabezados(0),
   head:[['Ahorro a utilizar','Capital que se paga','Interés que se paga']],
   body:[[money(plan.monto),money(plan.capital),money(plan.interes)]],
   columnStyles:{0:{halign:'right'},1:{halign:'right'},2:{halign:'right'}},
@@ -177,6 +183,7 @@ function crearPdfCompensacion(plan,socio){
  doc.setFont('helvetica','bold');doc.setFontSize(12);doc.setTextColor(oscuro);
  doc.text(titulo+' #'+plan.id_prestamo,margen,y);
  doc.autoTable({...baseTabla,startY:y+8,
+  didParseCell:alinearEncabezados(2),
   head:[esCapital?['Cuota','Fecha','Cuota anterior','Capital de cuota','Interés de cuota','Cuota nueva']:['Cuota','Fecha','Pendiente antes','Capital aplicado','Interés aplicado','Pendiente después']],
   body:filas.map(x=>[
    '#'+x.numero_pago+(x.devengado?' (exigible)':''),date(x.fecha),
