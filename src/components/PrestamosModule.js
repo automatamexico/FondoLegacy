@@ -4195,39 +4195,7 @@ if (garantiasParaGuardar.length > 0) {
   }
 }
       
-      // 2) Generar corrida
-      const pagos = [];
-      for (let k = 1; k <= nPlazos; k++) {
-        const fecha_programada = addPeriod(fechaSolicitudISO, newPrestamo.tipo_plazo, k);
-        pagos.push({
-          id_prestamo,
-          numero_pago: k,
-          fecha_programada,
-          monto_pago: pagoRequerido,
-          fecha_pago: null,
-          fecha_hora_pago: null,
-          monto_pagado: null,
-          interes_pagado: null,
-          capital_pagado: null,
-          estatus: 'pendiente'
-        });
-      }
-
-      const rPagos = await fetch(`${SUPABASE_URL}/rest/v1/pagos_prestamos`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          Prefer: 'return=minimal'
-        },
-        body: JSON.stringify(pagos)
-      });
-      if (!rPagos.ok) {
-        const msg = await rPagos.text();
-        throw new Error(`Préstamo creado, pero no se pudo generar la corrida. Detalle: ${msg}`);
-      }
-
+      // La corrida se crea en la misma transacción SQL que el préstamo.
       setToastMessage('Préstamo creado correctamente.');
       setShowAddPrestamoModal(false);
       resetNuevoPrestamo();
@@ -4240,64 +4208,16 @@ if (garantiasParaGuardar.length > 0) {
   console.error('ERROR CREANDO PRÉSTAMO:', e);
 
   if (idPrestamoCreado) {
-    try {
-      const headersDelete = {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      };
-
-      await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${idPrestamoCreado}`,
-        {
-          method: 'DELETE',
-          headers: headersDelete,
-        }
-      );
-
-      await fetch(
-        `${SUPABASE_URL}/rest/v1/garantias_prestamos?id_prestamo=eq.${idPrestamoCreado}`,
-        {
-          method: 'DELETE',
-          headers: headersDelete,
-        }
-      );
-
-      await fetch(
-        `${SUPABASE_URL}/rest/v1/avales_prestamos?id_prestamo=eq.${idPrestamoCreado}`,
-        {
-          method: 'DELETE',
-          headers: headersDelete,
-        }
-      );
-
-      await fetch(
-        `${SUPABASE_URL}/rest/v1/evaluaciones_crediticias?id_prestamo=eq.${idPrestamoCreado}`,
-        {
-          method: 'DELETE',
-          headers: headersDelete,
-        }
-      );
-
-      await fetch(
-        `${SUPABASE_URL}/rest/v1/prestamos?id_prestamo=eq.${idPrestamoCreado}`,
-        {
-          method: 'DELETE',
-          headers: headersDelete,
-        }
-      );
-
-    } catch (rollbackError) {
-      console.error(
-        'ERROR REVERTIENDO PRÉSTAMO INCOMPLETO:',
-        rollbackError
-      );
-    }
+    // El motor ya creó el préstamo y sus cuotas en forma atómica.
+    // No borrar sus movimientos ni intentar una segunda alta ante un error de expediente.
+    alert('El préstamo #' + idPrestamoCreado + ' ya fue registrado con su corrida. No vuelvas a darlo de alta. Revisa el expediente y, si procede, utiliza la cancelación auditada con PIN. Detalle: ' + (e.message || 'Error de expediente.'));
+    setShowAddPrestamoModal(false);
+    fetchGlobalPrestamoStats();
+    if (!idSocio) fetchAllSociosConPrestamoActivo();
+    else fetchPrestamosForUser(idSocio);
+  } else {
+    alert(e.message || 'No se pudo guardar el préstamo. Los datos capturados permanecen para que pueda corregirlos.');
   }
-
-  alert(
-  e.message ||
-    'No se pudo guardar el préstamo. Los datos capturados permanecen para que pueda corregirlos.'
-);
 
 } finally {
 
