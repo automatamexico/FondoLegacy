@@ -9,6 +9,14 @@ const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
 
+const etiquetaControl = p => p.clase_pago==='abono_capital'?'CAP':p.clase_pago==='abono_parcial'?'PARC':p.numero_pago ?? '';
+const ordenarControl = filas => filas.some(p=>p.compensacion_id) ? [...filas].sort((a,b)=>{
+  const da=a.fecha_pago?(a.fecha_hora_pago||a.fecha_pago):null, db=b.fecha_pago?(b.fecha_hora_pago||b.fecha_pago):null;
+  if(da&&db) return String(da).localeCompare(String(db))||Number(a.id_pago||0)-Number(b.id_pago||0);
+  if(da||db) return da?-1:1;
+  return Number(a.numero_pago||0)-Number(b.numero_pago||0);
+}) : [...filas].sort((a,b)=>Number(a.numero_pago||0)-Number(b.numero_pago||0));
+
 // Logo cuadrado solicitado (se mantiene)
 const LOGO_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co/storage/v1/object/public/Logos/logo_fondo_blanco.png';
 
@@ -197,7 +205,7 @@ export default function ReportesModule() {
 
       const idsIn = `(${prestIds.join(',')})`;
       const rPagos = await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?select=id_prestamo,numero_pago,fecha_programada,fecha_pago,monto_pago,monto_pagado,capital_pagado,interes_pagado,estatus&order=id_prestamo.asc&order=numero_pago.asc&id_prestamo=in.${idsIn}`,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?select=id_prestamo,id_pago,numero_pago,clase_pago,compensacion_id,interes_programado,fecha_programada,fecha_pago,fecha_hora_pago,forma_pago,monto_pago,monto_pagado,capital_pagado,interes_pagado,estatus&order=id_prestamo.asc&order=numero_pago.asc&id_prestamo=in.${idsIn}`,
         {
           headers: {
             'Content-Type': 'application/json',
@@ -228,7 +236,7 @@ export default function ReportesModule() {
         let saldo = montoPrestamo;
         let totalPagadoAcum = 0;
 
-        const pagosDeEste = pagosByPrestamo.get(prestamoId) || [];
+        const pagosDeEste = ordenarControl(pagosByPrestamo.get(prestamoId) || []);
         if (pagosDeEste.length === 0) {
           outRows.push({
             no: '-',
@@ -250,7 +258,7 @@ export default function ReportesModule() {
           saldo = Math.max(0, saldo - abonoCap);
 
           outRows.push({
-            no: pg.numero_pago ?? '',
+            no: etiquetaControl(pg),
             fechaPrestamo: fmtFechaLarga(fechaPrestamo),
             prestamo: fmtMoney(montoPrestamo),
             fechaAbono: fmtFechaLarga(pg.fecha_pago),
@@ -288,9 +296,7 @@ export default function ReportesModule() {
       if (!sheet) throw new Error('La plantilla no contiene una hoja de cálculo.');
 
       const prestamo = prestamoExcelSel;
-      const pagosPrestamo = pagosControl
-        .filter((p) => String(p.id_prestamo) === String(prestamo.id_prestamo))
-        .sort((a, b) => Number(a.numero_pago || 0) - Number(b.numero_pago || 0));
+      const pagosPrestamo = ordenarControl(pagosControl.filter((p) => String(p.id_prestamo) === String(prestamo.id_prestamo)));
       const nombreCompleto = `${selectedSocio.nombre || ''} ${selectedSocio.apellido_paterno || ''} ${selectedSocio.apellido_materno || ''}`.trim();
       const montoSolicitado = Number(prestamo.monto_solicitado ?? prestamo.monto_prestamo ?? 0);
       const fechaPrestamo = prestamo.fecha_solicitud || prestamo.fecha_desembolso || prestamo.created_at || null;
@@ -342,13 +348,13 @@ export default function ReportesModule() {
       sheet.getCell('A3').value = `Fecha Préstamo ${fechaLargaExcel(fechaPrestamo)}`;
       sheet.getCell('G3').value = `Monto Solicitado: ${fmtMoney(montoSolicitado)}`;
       sheet.getCell('A4').value = `NOMBRE: ${nombreCompleto}      No. Socio ${selectedSocio.id_socio}`;
-      sheet.getCell('G5').value = fechaExcel(pagosPrestamo[pagosPrestamo.length - 1]?.fecha_programada);
+      sheet.getCell('G5').value = fechaExcel(prestamo.fecha_vencimiento || pagosPrestamo.filter(p=>p.clase_pago==='cuota').map(p=>p.fecha_programada).filter(Boolean).sort().pop());
 
       pagosPrestamo.forEach((pago, index) => {
         const rowNumber = 7 + index;
         const pagado = pagoLiquidado(pago);
         const montoProgramado = Number(pago.monto_pago || 0);
-        const capitalEsperado = Math.max(0, montoProgramado - interesEstimado);
+        const capitalEsperado = Math.max(0, montoProgramado - Number(pago.interes_programado ?? interesEstimado));
         const abonoCapital = Math.min(
           saldo,
           Math.max(0, pagado && pago.capital_pagado != null
@@ -360,7 +366,8 @@ export default function ReportesModule() {
           : montoProgramado;
 
         saldo = Math.max(0, saldo - abonoCapital);
-        sheet.getCell(`A${rowNumber}`).value = pago.numero_pago ?? index + 1;
+        sheet.getCell(`A${rowNumber}`).value = etiquetaControl(pago) || index + 1;
+        if(pago.forma_pago==='Saldo de ahorro')sheet.getCell(`A${rowNumber}`).note='Compensación con saldo de ahorro (sin efectivo)';
         sheet.getCell(`B${rowNumber}`).value = fechaExcel(pago.fecha_programada);
         sheet.getCell(`C${rowNumber}`).value = abonoCapital;
         sheet.getCell(`D${rowNumber}`).value = montoEnHoja;
@@ -457,7 +464,7 @@ export default function ReportesModule() {
     if (!id_prestamo) return;
     setLoadingPdf(true);
     try {
-      const rows = await fetchJSON(`/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&select=numero_pago,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,estatus&order=numero_pago.asc`);
+      const rows = await fetchJSON(`/rest/v1/pagos_prestamos?id_prestamo=eq.${id_prestamo}&select=id_pago,numero_pago,clase_pago,compensacion_id,interes_programado,fecha_programada,fecha_pago,fecha_hora_pago,forma_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,estatus&order=numero_pago.asc`);
       setPagosPdf(rows || []);
     } catch (e) {
       setErrPdf('No se pudo cargar la corrida (pagos programados).');
@@ -547,7 +554,7 @@ export default function ReportesModule() {
 
     // Saldo decreciente basado en capital_pagado
     let saldoCorrida = Number(p.monto_solicitado || 0);
-    const rowsPdf = (pagosPdf || []).map(r => {
+    const rowsPdf = ordenarControl(pagosPdf || []).map(r => {
       const estatus = String(r.estatus || '').toUpperCase();
       const fAbono = r.fecha_programada ? fmtFechaCorta(r.fecha_programada) : '';
       const fPago  = r.fecha_hora_pago ? fmtFechaCorta(r.fecha_hora_pago) : (r.fecha_pago ? fmtFechaCorta(r.fecha_pago) : '');
@@ -559,12 +566,12 @@ export default function ReportesModule() {
       saldoCorrida = Math.max(0, saldoCorrida - abonoCapital);
 
       return {
-        no: r.numero_pago ?? '',
+        no: etiquetaControl(r),
         fabono: fAbono,
         fpago: fPago,
         montoPagar: fmtMoney(r.monto_pago),
         pagado,
-        st: estatus,
+        st: r.forma_pago==='Saldo de ahorro'?estatus+' / AHORRO':estatus,
         saldo: fmtMoney(saldoCorrida),
         firma
       };
