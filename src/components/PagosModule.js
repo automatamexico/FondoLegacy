@@ -1,3 +1,5 @@
+import EstadoOrigenPago from './EstadoOrigenPago';
+import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, origenPago, nombreCuota, ordenarRealizados } from '../utils/foliosPagos';
 import CompensacionAhorroModal, {etiquetaPago} from './CompensacionAhorroModal';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/PagosModule.js
@@ -514,28 +516,14 @@ const abrirHistorialPagosSocio = async () => {
       (prestamo) => prestamo.id_prestamo
     );
 
-    // Consultar únicamente pagos realizados
-    const pagosRes = await fetch(
-      `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=in.(${prestamosIds.join(
-        ','
-      )})&estatus=eq.pagado&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,forma_pago,nota,estatus&order=fecha_hora_pago.desc`,
-      {
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        },
-      }
-    );
-
-    if (!pagosRes.ok) {
-      const detalle = await pagosRes.text();
-
-      throw new Error(
-        `No se pudo consultar el historial de pagos: ${detalle}`
-      );
+    // Consultar únicamente pagos realizados, con todos sus folios.
+    const filas=[];
+    for(let i=0;i<prestamosIds.length;i+=50){
+      filas.push(...await leerPagosCompletos(fetch,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=in.(${prestamosIds.slice(i,i+50).join(',')})&estatus=eq.pagado&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,forma_pago,nota,estatus`,
+        {apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${SUPABASE_ANON_KEY}`}));
     }
-
-    const pagosData = await pagosRes.json();
+    const pagosData = (await cargarFoliosPagos(filas)).sort(ordenarRealizados);
 
     const prestamosMap = new Map();
 
@@ -593,17 +581,17 @@ const abrirHistorialPagosSocio = async () => {
   
   const abrirRealizarPago = async () => {
     if (!prestamoSel) return;
-    const [rp, rmeta] = await Promise.all([
-      fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamoSel.id_prestamo}&select=id_pago,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota&order=numero_pago.asc`,
-        { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
-      ),
+    const [filas, rmeta] = await Promise.all([
+      leerPagosCompletos(fetch,
+        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamoSel.id_prestamo}&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota`,
+        {apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${SUPABASE_ANON_KEY}`}),
       fetch(
         `${SUPABASE_URL}/rest/v1/prestamos?id_prestamo=eq.${prestamoSel.id_prestamo}&select=monto_solicitado,numero_plazos,interes`,
         { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
       )
     ]);
-    const pagos = await rp.json();
+    if (!rmeta.ok) throw new Error('No fue posible consultar los pagos de este préstamo.');
+    const pagos = await cargarFoliosPagos(filas.sort((a,b)=>Number(a.numero_pago)-Number(b.numero_pago)||Number(a.id_pago)-Number(b.id_pago)));
     const metaArr = await rmeta.json();
     const meta = metaArr?.[0] || null;
 
@@ -1053,7 +1041,7 @@ const pagosVencidosAgrupados = useMemo(() => {
         : 'bg-slate-400 cursor-not-allowed'
     }`}
     disabled={!prestamoSel}
-    onClick={abrirRealizarPago}
+    onClick={()=>abrirRealizarPago().catch(e=>alert(e.message))}
   >
     Realizar pago
   </button>
@@ -1629,25 +1617,17 @@ const pagosVencidosAgrupados = useMemo(() => {
       return (
         <div
           key={row.id_pago}
-          className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-3"
+          className={`border rounded-xl p-4 space-y-3 ${esCompensacionPago(row)?'bg-red-50 border-red-200':'bg-slate-50 border-slate-200'}`}
         >
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs text-slate-500">Pago</p>
               <p className="font-bold text-slate-900">
-                #{etiquetaPago(row)}
+                #{row.clase_pago==='abono_parcial'?nombreCuota(row):etiquetaPago(row)}
               </p>
             </div>
 
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-medium ${
-                isPagado
-                  ? 'bg-green-100 text-green-700'
-                  : 'bg-yellow-100 text-yellow-700'
-              }`}
-            >
-              {isPagado ? 'Pagado' : 'Pendiente'}
-            </span>
+            <EstadoOrigenPago pago={row} mostrarOrigen={false}/>
           </div>
 
           <div>
@@ -1702,7 +1682,7 @@ const pagosVencidosAgrupados = useMemo(() => {
               Forma de pago
             </p>
             <p className="font-medium text-slate-900">
-              {row.forma_pago || '—'}
+              {origenPago(row)}
             </p>
           </div>
 
@@ -1771,10 +1751,10 @@ const pagosVencidosAgrupados = useMemo(() => {
           return (
             <tr
               key={row.id_pago}
-              className="border-b border-slate-100"
+              className={`border-b border-slate-100 ${esCompensacionPago(row)?'bg-red-50':''}`}
             >
               <td className="py-2 px-3">
-                {etiquetaPago(row)}
+                {row.clase_pago==='abono_parcial'?nombreCuota(row):etiquetaPago(row)}
               </td>
 
               <td className="py-2 px-3">
@@ -1802,7 +1782,7 @@ const pagosVencidosAgrupados = useMemo(() => {
               </td>
 
               <td className="py-2 px-3">
-                {row.forma_pago || '—'}
+                {origenPago(row)}
               </td>
 
               <td className="py-2 px-3">
@@ -1822,7 +1802,7 @@ const pagosVencidosAgrupados = useMemo(() => {
               </td>
 
               <td className="py-2 px-3">
-                {isPagado ? 'pagado' : 'pendiente'}
+                <EstadoOrigenPago pago={row} mostrarOrigen={false}/>
               </td>
 
               <td className="py-2 px-3">
@@ -2112,7 +2092,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                   return (
                     <div
                       key={pago.id_pago}
-                      className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
+                      className={`border rounded-xl p-4 space-y-3 ${esCompensacionPago(pago)?'bg-red-50 border-red-200':'bg-slate-50 border-slate-200'}`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
@@ -2131,7 +2111,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                           </p>
 
                           <p className="font-bold text-slate-900">
-                            #{etiquetaPago(pago)}
+                            #{pago.clase_pago==='abono_parcial'?nombreCuota(pago):etiquetaPago(pago)}
                           </p>
                         </div>
                       </div>
@@ -2188,7 +2168,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                         </p>
 
                         <p className="font-medium">
-                          {pago.forma_pago || '—'}
+                          <EstadoOrigenPago pago={pago}/>
                         </p>
                       </div>
 
@@ -2297,14 +2277,14 @@ const pagosVencidosAgrupados = useMemo(() => {
                       return (
                         <tr
                           key={pago.id_pago}
-                          className="border-b border-slate-100 hover:bg-slate-50"
+                          className={`border-b border-slate-100 ${esCompensacionPago(pago)?'bg-red-50':'hover:bg-slate-50'}`}
                         >
                           <td className="py-3 px-3 font-medium">
                             #{pago.id_prestamo}
                           </td>
 
                           <td className="py-3 px-3">
-                            #{etiquetaPago(pago)}
+                            #{pago.clase_pago==='abono_parcial'?nombreCuota(pago):etiquetaPago(pago)}
                           </td>
 
                           <td className="py-3 px-3">
@@ -2330,7 +2310,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                           </td>
 
                           <td className="py-3 px-3">
-                            {pago.forma_pago || '—'}
+                            <EstadoOrigenPago pago={pago}/>
                           </td>
 
                           <td className="py-3 px-3">
