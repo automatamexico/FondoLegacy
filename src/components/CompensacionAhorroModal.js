@@ -1,5 +1,7 @@
 import React, {useState,useEffect,useRef,useLayoutEffect} from 'react';
 import {supabase} from '../supabaseClient';
+import jsPDF from 'jspdf';
+import 'jspdf-autotable';
 
 const formatearMontoCaptura = (valor) => {
   if (valor === '' || valor == null) return '';
@@ -125,6 +127,103 @@ const CampoMontoRetiro = ({ name, valor, onChange, required, disabled }) => {
 
 const money=v=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(v||0));
 const date=v=>v?String(v).slice(0,10).split('-').reverse().join('/'):'—';
+// Generar una propuesta local a partir de la vista previa del servidor.
+// No registra movimientos, ni incluye PIN o referencias de autorización.
+function crearPdfCompensacion(plan,socio){
+ const esCapital=plan.modalidad==='capital';
+ const filas=esCapital?plan.corrida:plan.pagos;
+ if(!Array.isArray(filas))throw new Error('La vista previa no contiene el detalle de cuotas.');
+ const doc=new jsPDF({unit:'pt',format:'letter'});
+ const w=doc.internal.pageSize.getWidth(),h=doc.internal.pageSize.getHeight();
+ const margen=36,ancho=w-2*margen,verde='#087F5B',oscuro='#0F172A';
+ const baseTabla={
+  margin:{top:102,bottom:54,left:margen,right:margen},
+  theme:'striped',showHead:'everyPage',rowPageBreak:'avoid',
+  styles:{font:'helvetica',fontSize:9,cellPadding:6,textColor:oscuro,overflow:'linebreak'},
+  headStyles:{fillColor:verde,textColor:'#FFFFFF',fontStyle:'bold'},
+  alternateRowStyles:{fillColor:'#F1F5F9'}
+ };
+ const titulo=esCapital?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro';
+ const nombre=[socio?.nombre,socio?.apellido_paterno,socio?.apellido_materno].filter(Boolean).join(' ')||'Nombre no disponible';
+ const fechaPlan=date(plan.fecha);
+ doc.setProperties({title:'Propuesta de compensación - Préstamo #'+plan.id_prestamo,author:'Fondo Legacy',subject:'Simulación previa a la autorización'});
+ doc.setFont('helvetica','bold');doc.setFontSize(12);doc.setTextColor(oscuro);
+ const nombreLineas=doc.splitTextToSize('Socio #'+plan.id_socio+' - '+nombre,ancho);
+ doc.text(nombreLineas,margen,103);
+ let y=103+nombreLineas.length*14;
+ doc.setFont('helvetica','normal');doc.setFontSize(10);
+ doc.text('Modalidad: '+(esCapital?'Abono directo a capital':'Pago de cuotas con ahorro'),margen,y);y+=15;
+ doc.text('Importes expresados en pesos mexicanos (MXN).',margen,y);y+=11;
+ doc.autoTable({...baseTabla,startY:y,
+  head:[['Concepto','Antes','Después']],
+  body:[
+   ['Ahorro disponible del socio',money(plan.ahorro_antes),money(plan.ahorro_despues)],
+   ['Capital pendiente de este préstamo',money(plan.capital_antes),money(plan.capital_despues)],
+   ['Total por pagar (con intereses)',money(plan.deuda_antes),money(plan.deuda_despues)]
+  ],
+  columnStyles:{0:{cellWidth:ancho-230},1:{cellWidth:115,halign:'right'},2:{cellWidth:115,halign:'right',fontStyle:'bold'}}
+ });
+ doc.autoTable({...baseTabla,startY:doc.lastAutoTable.finalY+12,
+  head:[['Ahorro a utilizar','Capital que se paga','Interés que se paga']],
+  body:[[money(plan.monto),money(plan.capital),money(plan.interes)]],
+  columnStyles:{0:{halign:'right'},1:{halign:'right'},2:{halign:'right'}},
+  styles:{...baseTabla.styles,fontStyle:'bold',fontSize:11}
+ });
+ y=doc.lastAutoTable.finalY+21;
+ // Reservar espacio suficiente para el título y las primeras filas.
+ if(y>h-145){doc.addPage();y=112;}
+ doc.setFont('helvetica','bold');doc.setFontSize(12);doc.setTextColor(oscuro);
+ doc.text(titulo+' #'+plan.id_prestamo,margen,y);
+ doc.autoTable({...baseTabla,startY:y+8,
+  head:[esCapital?['Cuota','Fecha','Cuota anterior','Capital de cuota','Interés de cuota','Cuota nueva']:['Cuota','Fecha','Pendiente antes','Capital aplicado','Interés aplicado','Pendiente después']],
+  body:filas.map(x=>[
+   '#'+x.numero_pago+(x.devengado?' (exigible)':''),date(x.fecha),
+   money(x.antes),money(x.capital),money(x.interes),money(x.despues)
+  ]),
+  styles:{...baseTabla.styles,fontSize:8.5,cellPadding:5},
+  columnStyles:{0:{cellWidth:62},1:{cellWidth:73},2:{halign:'right'},3:{halign:'right'},4:{halign:'right'},5:{halign:'right',fontStyle:'bold'}}
+ });
+ // Encabezado y pie en todas las páginas, incluidas las de continuación.
+ const paginas=doc.getNumberOfPages();
+ for(let i=1;i<=paginas;i++){
+  doc.setPage(i);
+  doc.setFillColor(verde);doc.rect(0,0,w,65,'F');
+  doc.setFont('helvetica','bold');doc.setFontSize(17);doc.setTextColor('#FFFFFF');
+  doc.text('Fondo Legacy',margen,27);
+  doc.setFontSize(12);doc.text('Propuesta de compensación de ahorro',margen,47);
+  doc.setFontSize(9);doc.setTextColor(oscuro);
+  doc.text('SIN APLICAR - NO ES COMPROBANTE DE PAGO',margen,82);
+  doc.setFont('helvetica','normal');doc.setTextColor('#475569');
+  doc.text('Préstamo #'+plan.id_prestamo+' | '+fechaPlan,w-margen,82,{align:'right'});
+  doc.setDrawColor('#CBD5E1');doc.line(margen,h-47,w-margen,h-47);
+  doc.setFontSize(8);doc.setTextColor('#475569');
+  doc.text('Propuesta sujeta a validación y autorización. No hay entrega ni entrada de efectivo.',margen,h-34);
+  doc.text('Página '+i+' de '+paginas,w-margen,h-20,{align:'right'});
+ }
+ return doc;
+}
+
+function abrirPdfCompensacion(plan,socio){
+ // Ninguna llamada al servidor. Si el navegador bloquea la pestaña, descargar.
+ const doc=crearPdfCompensacion(plan,socio);
+ const archivo='propuesta_compensacion_prestamo_'+plan.id_prestamo+'.pdf';
+ const ventana=window.open('','_blank');
+ if(!ventana){doc.save(archivo);return;}
+ let url;
+ try{
+  ventana.opener=null;
+  url=URL.createObjectURL(doc.output('blob'));
+  ventana.location.replace(url);
+  const vigilar=window.setInterval(()=>{
+   if(ventana.closed){window.clearInterval(vigilar);URL.revokeObjectURL(url);}
+  },5000);
+ }catch(e){
+  if(url)URL.revokeObjectURL(url);
+  ventana.close();
+  doc.save(archivo);
+ }
+}
+
 const cats=[['sobres','Sobres'],['gastos_generales','Gastos generales'],['inversiones','Inversiones'],['sueldos','Sueldos']];
 const empty=()=>Object.fromEntries(cats.map(([k])=>[k,'0']));
 const campo='w-full border border-slate-300 rounded-xl px-3 py-2 bg-white';
@@ -240,7 +339,10 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
      </div>
      {modo==='capital'&&<p className="text-xs text-emerald-900">Importes de las cuotas futuras recalculados sobre el saldo insoluto. El abono no paga intereses ni modifica las fechas programadas.</p>}
     </div>
-    <h3 className="text-sm font-semibold">{modo==='capital'?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro'} #{plan.id_prestamo}</h3>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+     <h3 className="text-sm font-semibold">{modo==='capital'?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro'} #{plan.id_prestamo}</h3>
+     <button type="button" disabled={congelado} onClick={()=>{try{abrirPdfCompensacion(plan,socio);}catch(e){setError(e.message||'No se pudo generar el PDF.');}}} className="px-3 py-2 rounded-lg border border-emerald-200 text-emerald-700 bg-white hover:bg-emerald-50 text-sm font-semibold disabled:opacity-40">Previsualizar en PDF</button>
+    </div>
     <div className="overflow-x-auto max-h-56 overflow-y-auto border rounded-xl">
     <table className="w-full text-sm text-left"><thead className="bg-slate-100 sticky top-0"><tr>{(modo==='capital'?['Cuota','Fecha','Cuota anterior','Capital de cuota','Interés de cuota','Cuota nueva']:['Cuota','Fecha','Pendiente antes','Capital aplicado','Interés aplicado','Pendiente después']).map(h=><th className="p-2 whitespace-nowrap" key={h}>{h}</th>)}</tr></thead><tbody>
     {(modo==='cuotas'?plan.pagos:plan.corrida).map(x=><tr key={x.id_pago} className="border-t"><td className="p-2">#{x.numero_pago}{x.devengado?' · exigible':''}</td><td className="p-2 whitespace-nowrap">{date(x.fecha)}</td>{['antes','capital','interes','despues'].map(k=><td key={k} className="p-2 tabular-nums">{money(x[k])}</td>)}</tr>)}
