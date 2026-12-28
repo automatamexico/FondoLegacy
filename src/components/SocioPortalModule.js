@@ -234,7 +234,7 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
           <div className="flex items-center justify-between"><span className="text-2xl">💰</span><span className="text-emerald-600">Ver →</span></div>
           <p className="mt-4 text-sm text-slate-500">Mi ahorro</p>
           <p className="text-2xl font-bold text-slate-900">{money(saldoAhorro)}</p>
-          <p className="text-xs text-slate-500 mt-1">Última aportación: {ultimoAhorro ? money(ultimoAhorro.ahorro_aportado) : 'Sin movimientos'}</p>
+          <p className="text-xs text-slate-500 mt-1">{ultimoAhorro?.compensacion_id?'Última compensación':'Última aportación'}: {ultimoAhorro ? money(ultimoAhorro.ahorro_aportado) : 'Sin movimientos'}</p>
         </button>
 
         <button onClick={() => setActive('prestamos')} className="text-left bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition">
@@ -309,7 +309,7 @@ const MisAhorros = () => (
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <p className="text-xs text-slate-500">
-                    {esRetiro ? 'Retiro' : 'Aportación'}
+                    {movimiento.compensacion_id ? 'Compensación de ahorro a deuda' : esRetiro ? 'Retiro' : 'Aportación'}
                   </p>
 
                   <p
@@ -328,7 +328,7 @@ const MisAhorros = () => (
                       : 'bg-emerald-100 text-emerald-700'
                   }`}
                 >
-                  {esRetiro ? 'Retiro' : 'Ahorro'}
+                  {movimiento.compensacion_id ? 'Compensación' : esRetiro ? 'Retiro' : 'Ahorro'}
                 </span>
               </div>
 
@@ -400,6 +400,7 @@ const MisPrestamos = () => (
 
                   <p className="text-2xl font-bold text-slate-900">
                     {money(prestamo.monto_solicitado)}
+                    {pagos.some(p=>String(p.id_prestamo)===String(prestamo.id_prestamo)&&p.compensacion_id)&&<span className="block text-xs font-normal text-slate-600 mt-1">Capital pendiente: {money(Math.max(0,Number(prestamo.monto_solicitado)-pagos.filter(p=>String(p.id_prestamo)===String(prestamo.id_prestamo)&&p.estatus==='pagado').reduce((a,p)=>a+Number(p.capital_pagado||0),0)))}</span>}
                   </p>
                 </div>
 
@@ -462,8 +463,8 @@ const MisPrestamos = () => (
             return (
               <div key={p.id_pago} className="bg-white rounded-2xl border border-slate-200 p-4 md:p-5">
                 <div className="flex items-start justify-between gap-3">
-                  <div><p className="text-xs text-slate-500">Pago #{p.numero_pago}</p><p className="font-bold text-slate-900">{money(p.monto_pago)}</p></div>
-                  <span className={`px-3 py-1 rounded-full text-xs font-medium ${pagado ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{pagado ? 'Pagado' : 'Pendiente'}</span>
+                  <div><p className="text-xs text-slate-500">{p.clase_pago==='abono_capital'?'Abono a capital':p.clase_pago==='abono_parcial'?'Abono parcial':'Pago #'+p.numero_pago}</p><p className="font-bold text-slate-900">{money(p.monto_pago)}</p></div>
+                  <span className={`px-3 py-1 rounded-full text-xs font-medium ${pagado ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{pagado ? (p.compensacion_id&&Number(p.monto_pago)===0?'Saldada por compensación':'Pagado') : 'Pendiente'}</span>
                 </div>
                 <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
                   <div><p className="text-slate-500">Fecha programada</p><p className="font-medium">{dateText(p.fecha_programada)}</p></div>
