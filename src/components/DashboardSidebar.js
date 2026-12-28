@@ -17,6 +17,7 @@ const DashboardSidebar = ({
     role === 'superadmin';
 
   const canView = (moduleId) => {
+    if (moduleId === 'tesoreria') return role === 'admin';
     if (isAdmin) return true;
     if (userPermissions.includes('*')) return true;
     return userPermissions.includes(moduleId);
@@ -33,6 +34,7 @@ const DashboardSidebar = ({
     { id: 'retiros', name: 'Retiros', icon: '📤' },
     { id: 'digital', name: 'Digital', icon: '💻' },
     { id: 'reportes', name: 'Reportes', icon: '📄' },
+    { id: 'tesoreria', name: 'Tesorería Interna', icon: '🏛️' },
     { id: 'usuarios', name: 'Usuarios', icon: '⚙️' }
   ];
 
@@ -121,3 +123,4 @@ const MenuContent = () => (
 };
 
 export default DashboardSidebar;
+
