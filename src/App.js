@@ -232,6 +232,13 @@ function App() {
   return (
     <DashboardMain
       onBackToHome={backToHomeSelect}
+      canNavigate={canAccess}
+      onNavigate={(section) => {
+        if (canAccess(section)) {
+          setActiveSection(section);
+          setMobileMenuOpen(false);
+        }
+      }}
     />
   );
       case 'afore-dashboard':
@@ -264,6 +271,13 @@ case 'auditoria-prestamos':
   return (
     <DashboardMain
       onBackToHome={backToHomeSelect}
+      canNavigate={canAccess}
+      onNavigate={(section) => {
+        if (canAccess(section)) {
+          setActiveSection(section);
+          setMobileMenuOpen(false);
+        }
+      }}
     />
   );
     }
@@ -360,3 +374,4 @@ case 'auditoria-prestamos':
 }
 
 export default App;
+
