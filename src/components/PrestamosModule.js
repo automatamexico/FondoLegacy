@@ -476,6 +476,61 @@ const interpretarMontoCaptura = (entrada, cursor) => {
   return { valor, cursor: posicion };
 };
 
+// Tasa de interes expresada en puntos base enteros (4.00% = 400).
+// No se redondea una captura con mas de dos decimales: se exige corregirla.
+const tasaPuntosBase = (valor) => {
+  const texto = String(valor ?? '').trim().replace(',', '.');
+  if (!/^(?:\d{1,3}(?:\.\d{0,2})?|\.\d{1,2})$/.test(texto)) return null;
+  const [entera, decimal = ''] = texto.split('.');
+  return Number(entera || '0') * 100 + Number((decimal + '00').slice(0, 2));
+};
+const tasaTexto = (puntos) => puntos == null ? '—' : (puntos / 100).toFixed(2);
+const ajustarTasa = (valor, delta) => {
+  const actual = tasaPuntosBase(valor);
+  if (actual == null && String(valor ?? '').trim() !== '') return valor;
+  return tasaTexto(Math.min(99999, Math.max(0, (actual ?? 0) + delta)));
+};
+
+// El campo de texto no tiene spinbutton: scroll, flechas del teclado y
+// gestos de la pagina no cambian una tasa porcentual accidentalmente.
+const CampoTasaPrestamo = ({ valor, onChange, className }) => (
+  <input
+    type="text"
+    inputMode="decimal"
+    autoComplete="off"
+    aria-label="Interés por periodo (%)"
+    placeholder="4.00"
+    value={valor ?? ''}
+    className={className}
+    onChange={(e) => onChange(e.target.value.replace(',', '.'))}
+    onBlur={(e) => {
+      const puntos = tasaPuntosBase(e.target.value);
+      if (puntos !== null) onChange(tasaTexto(puntos));
+    }}
+  />
+);
+
+// La verificacion se realiza contra la fila persistida, no contra el estado
+// del formulario. Si no se puede verificar, no se anuncia un alta correcta.
+const verificarTasaPersistida = async (id, puntosEsperados) => {
+  try {
+    const r = await fetch(
+      `${SUPABASE_URL}/rest/v1/prestamos?id_prestamo=eq.${encodeURIComponent(id)}&select=interes,motor_financiero_version`,
+      { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
+    );
+    if (!r.ok) return 'No se pudo verificar la tasa guardada del préstamo #' + id + '.';
+    const filas = await r.json();
+    if (!Array.isArray(filas) || filas.length !== 1) return 'No se encontró el préstamo #' + id + ' para verificar la tasa.';
+    const puntosGuardados = tasaPuntosBase(filas[0].interes);
+    if (puntosGuardados !== puntosEsperados || Number(filas[0].motor_financiero_version) !== 1) {
+      return 'Préstamo #' + id + ': tasa confirmada ' + tasaTexto(puntosEsperados) + '%, tasa registrada ' + tasaTexto(puntosGuardados) + '% (motor versión ' + String(filas[0].motor_financiero_version ?? 'desconocida') + ').';
+    }
+    return '';
+  } catch {
+    return 'No se pudo verificar la tasa guardada del préstamo #' + id + '.';
+  }
+};
+
 const CampoMontoPrestamo = ({ valor, onChange, className, placeholder = "$0.00" }) => {
   const inputRef = useRef(null);
   const caretRef = useRef(null);
@@ -570,6 +625,7 @@ const PrestamosModule = ({ idSocio }) => {
 
   const [showAddPrestamoModal, setShowAddPrestamoModal] = useState(false);
   const [showConfirmPrestamoModal, setShowConfirmPrestamoModal] = useState(false);
+  const [tasaConfirmada, setTasaConfirmada] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -2032,8 +2088,8 @@ const confirmarModificarCorrida = async () => {
     Number(corridaEditada.numero_plazos);
 
 
-  const interes =
-    Number(corridaEditada.interes);
+  const puntosTasaEditada = tasaPuntosBase(corridaEditada.interes);
+  const interes = puntosTasaEditada === null ? null : puntosTasaEditada / 100;
 
 
   const tipoPlazo =
@@ -2066,12 +2122,11 @@ const confirmarModificarCorrida = async () => {
 
 
   if (
-    Number.isNaN(interes) ||
-    interes < 0
+    puntosTasaEditada === null
   ) {
 
     setErrorModificarCorrida(
-      'Ingrese un interés válido.'
+      'Ingrese un interés válido de 0.00 a 999.99%, con máximo dos decimales.'
     );
 
     return;
@@ -2225,9 +2280,13 @@ const confirmarModificarCorrida = async () => {
     setMotivoModificarCorrida('');
 
 
-    setToastMessage(
-      'Corrida modificada correctamente. El movimiento quedó registrado en auditoría.'
-    );
+    const avisoTasa = await verificarTasaPersistida(prestamoModificarTarget.id_prestamo, puntosTasaEditada);
+    if (avisoTasa) {
+      alert('La operación fue enviada, pero requiere revisión. ' + avisoTasa + ' No registre pagos ni repita la modificación hasta verificar el préstamo.');
+      setToastMessage('Corrida pendiente de verificar.');
+    } else {
+      setToastMessage('Corrida modificada correctamente. Tasa verificada: ' + tasaTexto(puntosTasaEditada) + '%. Movimiento registrado en auditoría.');
+    }
 
 
     if (selectedSocioForHistorial) {
@@ -3329,7 +3388,8 @@ if (garantiasPrestamo.tiene_otro_activo === 'SI') {
     
     if (!newPrestamo.monto_solicitado || Number(newPrestamo.monto_solicitado) <= 0) return alert('Monto inválido.');
     if (!newPrestamo.numero_plazos || Number(newPrestamo.numero_plazos) <= 0) return alert('Plazos inválidos.');
-    if (newPrestamo.interes === '' || Number(newPrestamo.interes) < 0) return alert('Interés por periodo inválido.');
+    const puntosTasaCapturada = tasaPuntosBase(newPrestamo.interes);
+    if (puntosTasaCapturada === null) return alert('Interés por periodo inválido. Ingrese una tasa de 0.00 a 999.99%, con máximo dos decimales.');
 
 // ======================================================
 // ========= VALIDACIÓN FINAL DE DOCUMENTOS =============
@@ -3422,10 +3482,16 @@ if (Object.keys(erroresArchivos).length > 0) {
 // ======================================================
 
 if (!confirmado) {
+  setTasaConfirmada(puntosTasaCapturada);
   setShowConfirmPrestamoModal(true);
   return;
 }
 
+if (tasaConfirmada !== puntosTasaCapturada) {
+  setShowConfirmPrestamoModal(false);
+  setTasaConfirmada(null);
+  return alert('La tasa cambió después de revisar la información. Confirme nuevamente antes de guardar.');
+}
 setShowConfirmPrestamoModal(false);
    
     const fechaSolicitudISO = toISODate(newPrestamo.fecha_solicitud);
@@ -3666,7 +3732,7 @@ let idPrestamoCreado = null;
     newPrestamo.tipo_plazo,
 
   interes:
-    Number(newPrestamo.interes),
+    puntosTasaCapturada / 100,
 
   fecha_solicitud:
     fechaSolicitudISO,
@@ -4196,7 +4262,13 @@ if (garantiasParaGuardar.length > 0) {
 }
       
       // La corrida se crea en la misma transacción SQL que el préstamo.
-      setToastMessage('Préstamo creado correctamente.');
+      const avisoTasa = await verificarTasaPersistida(id_prestamo, puntosTasaCapturada);
+      if (avisoTasa) {
+        alert('El préstamo ya fue registrado, pero requiere revisión. ' + avisoTasa + ' No registre pagos ni vuelva a darlo de alta. Revise el préstamo en la base de datos.');
+        setToastMessage('Préstamo pendiente de verificar.');
+      } else {
+        setToastMessage('Préstamo creado correctamente. Tasa verificada: ' + tasaTexto(puntosTasaCapturada) + '%.');
+      }
       setShowAddPrestamoModal(false);
       resetNuevoPrestamo();
 
@@ -8605,18 +8677,10 @@ const fechaShow =
     </label>
 
     {/* Escritorio */}
-    <input
-      type="number"
-      min="0"
-      step="0.01"
+    <CampoTasaPrestamo
       className="hidden md:block w-full px-3 py-2 border rounded-lg"
-      value={newPrestamo.interes}
-      onChange={(e) =>
-        setNewPrestamo((p) => ({
-          ...p,
-          interes: e.target.value
-        }))
-      }
+      valor={newPrestamo.interes}
+      onChange={(valor) => setNewPrestamo((p) => ({ ...p, interes: valor }))}
     />
 
     {/* Móvil */}
@@ -8627,31 +8691,17 @@ const fechaShow =
         onClick={() =>
           setNewPrestamo((p) => ({
             ...p,
-            interes: String(
-              Math.max(
-                0,
-                (parseFloat(p.interes) || 0) - 0.5
-              ).toFixed(2)
-            )
+            interes: ajustarTasa(p.interes, -50)
           }))
         }
       >
         −
       </button>
 
-      <input
-        type="number"
-        min="0"
-        step="0.01"
-        inputMode="decimal"
+      <CampoTasaPrestamo
         className="min-w-0 flex-1 px-3 py-2 border rounded-lg text-center"
-        value={newPrestamo.interes}
-        onChange={(e) =>
-          setNewPrestamo((p) => ({
-            ...p,
-            interes: e.target.value
-          }))
-        }
+        valor={newPrestamo.interes}
+        onChange={(valor) => setNewPrestamo((p) => ({ ...p, interes: valor }))}
       />
 
       <button
@@ -8660,9 +8710,7 @@ const fechaShow =
         onClick={() =>
           setNewPrestamo((p) => ({
             ...p,
-            interes: String(
-              ((parseFloat(p.interes) || 0) + 0.5).toFixed(2)
-            )
+            interes: ajustarTasa(p.interes, 50)
           }))
         }
       >
@@ -8757,6 +8805,12 @@ const fechaShow =
           Revise que la entrevista, aval, garantías,
           monto, plazos, interés y fecha sean correctos.
         </p>
+
+        <dl className="mt-4 text-left rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-sm">
+          <div className="flex justify-between gap-2"><dt>Monto solicitado</dt><dd className="font-semibold">{formatCurrency(newPrestamo.monto_solicitado)}</dd></div>
+          <div className="flex justify-between gap-2"><dt>Plazos</dt><dd className="font-semibold">{newPrestamo.numero_plazos} · {newPrestamo.tipo_plazo}</dd></div>
+          <div className="flex justify-between gap-2 items-center border-t border-slate-200 pt-2"><dt>Tasa de interés por periodo</dt><dd className="font-bold text-lg text-emerald-700 tabular-nums">{tasaTexto(tasaConfirmada)}%</dd></div>
+        </dl>
 
       </div>
 
@@ -8965,19 +9019,12 @@ const fechaShow =
               Interés por periodo (%) *
             </label>
 
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={corridaEditada.interes}
-              onChange={(e) =>
-                setCorridaEditada((prev) => ({
-                  ...prev,
-                  interes: e.target.value,
-                }))
-              }
+            <CampoTasaPrestamo
+              valor={corridaEditada.interes}
+              onChange={(valor) => setCorridaEditada((prev) => ({ ...prev, interes: valor }))}
               className="w-full border border-slate-300 rounded-xl px-4 py-3"
             />
+            <p className="mt-2 text-sm text-slate-600">Tasa registrada: {tasaTexto(tasaPuntosBase(prestamoModificarTarget.interes))}% · Nueva tasa: <strong className="text-emerald-700">{tasaTexto(tasaPuntosBase(corridaEditada.interes))}%</strong></p>
 
           </div>
 
