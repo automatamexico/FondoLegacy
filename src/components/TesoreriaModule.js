@@ -1,0 +1,317 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BOLSAS,TIPOS,nombreBolsa,moneda,fechaCorta,horaLocal,consultarSaldos,consultarHistorial,
+  consultarInversiones,valorMonto,subirComprobante,abrirComprobante,registrarOperacion } from '../lib/tesoreria';
+
+const PAGE=20;
+const campo='w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100';
+const btn='rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed';
+const prim=btn+' bg-emerald-700 text-white hover:bg-emerald-800';
+const secund=btn+' bg-white border border-slate-200 text-slate-700 hover:bg-slate-50';
+const filtrosVacios=(categoria='')=>({categoria,tipo:'',desde:'',hasta:'',busqueda:''});
+const nombreOperacion={retiro:'Registrar retiro',traspaso:'Traspasar entre bolsas',inversion:'Registrar inversión',
+  recuperacion:'Registrar recuperación',anulacion:'Anular movimiento'};
+const sumar=(v,k)=>v.reduce((s,r)=>s+Math.round(Number(r[k]||0)*100),0)/100;
+const label=(text,children)=><label className="block min-w-0"><span className="block text-sm font-medium text-slate-700 mb-1.5">{text}</span>{children}</label>;
+
+function ModalOperacion({tipo,bolsa,operacion,saldos,inversiones,alCerrar,alGuardar}) {
+  const [id]=useState(()=>crypto.randomUUID());
+  const [form,setForm]=useState({
+    origen:tipo==='inversion'?'inversiones':bolsa||'gastos_generales',
+    destino:'',monto:'',capital:'0',rendimiento:'0',concepto:'',beneficiario:'',forma_pago:'Transferencia',
+    referencia_pago:'',referencia_id:tipo==='anulacion'?operacion?.operacion_id||'':'',pin:''
+  });
+  const [file,setFile]=useState(null);
+  const [comprobante,setComprobante]=useState(null);
+  const [guardando,setGuardando]=useState(false);
+  const [error,setError]=useState('');
+  const [incierto,setIncierto]=useState(false);
+  const [solicitud,setSolicitud]=useState(null);
+  const bloqueo=useRef(false);
+  const actualizar=(k,v)=>setForm(f=>({...f,[k]:v}));
+  const esRetiro=tipo==='retiro',esTraspaso=tipo==='traspaso',esInversion=tipo==='inversion',esRecuperacion=tipo==='recuperacion',esAnulacion=tipo==='anulacion';
+  const inversion=inversiones.find(i=>i.id===form.referencia_id);
+  const origen=esInversion?'inversiones':form.origen;
+  const saldo=Number(saldos.find(s=>s.categoria===origen)?.saldo??0);
+  const total=esRecuperacion?Number(form.capital||0)+Number(form.rendimiento||0):esAnulacion?Math.abs(Number(operacion?.importe||0)):Number(form.monto||0);
+  const puedeDebitar=esRetiro||esTraspaso||esInversion;
+  const congelado=guardando||incierto;
+  const cerrar=()=>{
+    if(bloqueo.current)return;
+    if(incierto&&!window.confirm('El resultado no fue confirmado. Antes de registrar otro movimiento, revisa el historial. ¿Cerrar de todas formas?'))return;
+    alCerrar();
+  };
+  async function guardar(e){
+    e.preventDefault();
+    if(bloqueo.current)return;
+    setError('');
+    if(!/^\d{6}$/.test(form.pin)){setError('Ingresa tu PIN administrativo de seis dígitos.');return;}
+    bloqueo.current=true;setGuardando(true);
+    try{
+      let datos=solicitud;
+      if(!incierto||!datos){
+        if(!form.concepto.trim())throw new Error('Captura el concepto o motivo.');
+        if((esRetiro||esInversion)&&!form.beneficiario.trim())throw new Error('Captura el beneficiario o destino del dinero.');
+        if(esTraspaso&&(!form.destino||form.destino===origen))throw new Error('Selecciona una bolsa de destino distinta.');
+        const monto=esRecuperacion||esAnulacion?null:valorMonto(form.monto);
+        const capital=esRecuperacion?valorMonto(form.capital,true):null;
+        const rendimiento=esRecuperacion?valorMonto(form.rendimiento,true):null;
+        if(esRecuperacion&&(!inversion||Number(capital)>Number(inversion.capital_pendiente)||Number(capital)+Number(rendimiento)<=0))
+          throw new Error('Selecciona la inversión y verifica el capital pendiente y los rendimientos.');
+        if(puedeDebitar&&Number(monto)>saldo)throw new Error('Saldo insuficiente. Actualiza y verifica la bolsa.');
+        let path=comprobante;
+        if(file&&!path){path=await subirComprobante(file,id);setComprobante(path);}
+        datos={tipo,concepto:form.concepto.trim(),origen:puedeDebitar?origen:null,destino:esTraspaso?form.destino:esRecuperacion?'inversiones':null,
+          monto,capital,rendimiento,referencia_id:esRecuperacion||esAnulacion?form.referencia_id:null,
+          beneficiario:esRetiro||esInversion||esRecuperacion?form.beneficiario.trim()||null:null,
+          forma_pago:esRetiro||esInversion||esRecuperacion?form.forma_pago:null,
+          referencia_pago:form.referencia_pago.trim()||null,comprobante:path||null};
+        setSolicitud(datos);
+      }
+      const confirmacion=await registrarOperacion(id,form.pin,datos);
+      setForm(f=>({...f,pin:''}));
+      alGuardar(confirmacion.folio);
+    }catch(e){setError(e.message||'No se pudo guardar.');if(e.incierto)setIncierto(true);setForm(f=>({...f,pin:''}));}
+    finally{bloqueo.current=false;setGuardando(false);}
+  }
+  return <div className="fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="tesoreria-modal-titulo">
+    <form onSubmit={guardar} className="bg-white max-w-2xl w-full max-h-[92vh] rounded-2xl shadow-xl overflow-y-auto">
+      <header className="sticky top-0 bg-white border-b border-slate-200 p-4 md:p-5 flex justify-between items-center gap-3 z-10">
+        <div><h2 id="tesoreria-modal-titulo" className="text-xl font-bold text-slate-900">{nombreOperacion[tipo]}</h2>
+          <p className="text-xs text-slate-500 mt-1">Movimiento interno, sin transferencia bancaria automática.</p></div>
+        <button type="button" onClick={cerrar} disabled={guardando} className={secund}>Cerrar</button>
+      </header>
+      <div className="p-4 md:p-5 space-y-4">
+        {esAnulacion&&<div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          Se registrará la reversión de <b>{operacion?.folio}</b> por {moneda(total)}. El movimiento original permanece en la bitácora.
+        </div>}
+        {(esRetiro||esTraspaso||esInversion)&&<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {label('Bolsa de origen',<select className={campo} disabled={congelado||esInversion} value={origen} onChange={e=>actualizar('origen',e.target.value)}>{BOLSAS.map(b=><option key={b.id} value={b.id}>{b.nombre}</option>)}</select>)}
+          {esTraspaso?label('Bolsa de destino',<select className={campo} required value={form.destino} disabled={congelado} onChange={e=>actualizar('destino',e.target.value)}><option value="">Selecciona</option>{BOLSAS.filter(b=>b.id!==origen).map(b=><option key={b.id} value={b.id}>{b.nombre}</option>)}</select>):
+            <div className="rounded-xl bg-emerald-50 px-3 py-2 border border-emerald-100"><p className="text-xs text-emerald-700">Disponible en la bolsa</p><p className="text-lg font-bold text-emerald-800">{moneda(saldo)}</p></div>}
+        </div>}
+        {esRecuperacion?<div className="space-y-3">
+          {label('Inversión relacionada',<select className={campo} required disabled={congelado} value={form.referencia_id} onChange={e=>actualizar('referencia_id',e.target.value)}><option value="">Selecciona una inversión</option>{inversiones.map(i=><option key={i.id} value={i.id}>{'INT-'+String(i.folio).padStart(8,'0')} · {i.concepto} · pendiente {moneda(i.capital_pendiente)}</option>)}</select>)}
+          {inversion&&<p className="text-sm text-indigo-700 bg-indigo-50 rounded-xl p-3">Capital por recuperar: <b>{moneda(inversion.capital_pendiente)}</b></p>}
+          <div className="grid grid-cols-2 gap-3">
+            {label('Capital recuperado',<input className={campo} inputMode="decimal" value={form.capital} disabled={congelado} onChange={e=>actualizar('capital',e.target.value)}/>)}
+            {label('Rendimiento recibido',<input className={campo} inputMode="decimal" value={form.rendimiento} disabled={congelado} onChange={e=>actualizar('rendimiento',e.target.value)}/>)}
+          </div>
+        </div>:!esAnulacion&&label(esInversion?'Capital a invertir (MXN)':'Monto (MXN)',<input className={campo} required inputMode="decimal" placeholder="0.00" value={form.monto} disabled={congelado} onChange={e=>actualizar('monto',e.target.value)}/>)}
+        {label(esAnulacion?'Motivo de anulación *':'Concepto *',<input className={campo} required maxLength={250} value={form.concepto} disabled={congelado} onChange={e=>actualizar('concepto',e.target.value)}/>)}
+        {(esRetiro||esInversion||esRecuperacion)&&<>
+          {label(esInversion?'Destino / institución *':esRetiro?'Beneficiario o proveedor *':'Quién devuelve los recursos',<input className={campo} required={esRetiro||esInversion} maxLength={200} disabled={congelado} value={form.beneficiario} onChange={e=>actualizar('beneficiario',e.target.value)}/>)}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {label('Forma de pago',<select className={campo} disabled={congelado} value={form.forma_pago} onChange={e=>actualizar('forma_pago',e.target.value)}>{['Transferencia','Efectivo','Cheque'].map(x=><option key={x}>{x}</option>)}</select>)}
+            {label('Referencia bancaria (opcional)',<input className={campo} maxLength={120} disabled={congelado} value={form.referencia_pago} onChange={e=>actualizar('referencia_pago',e.target.value)}/>)}
+          </div>
+        </>}
+        {label('Comprobante (opcional, máximo 10 MB)',<input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" disabled={congelado||!!comprobante} onChange={e=>setFile(e.target.files?.[0]||null)}
+          className={campo+' file:mr-2 file:rounded-lg file:border-0 file:bg-slate-100 file:px-2 file:py-1.5 file:text-slate-700'}/>)}
+        {comprobante&&<p className="text-xs text-emerald-700">Comprobante cargado de forma privada.</p>}
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex justify-between items-center gap-3">
+          <div><p className="text-sm text-slate-600">{puedeDebitar?'Saldo de origen después del movimiento':esAnulacion?'Monto que se revierte':'Entrada total a Inversiones'}</p>
+          {puedeDebitar&&<p className="text-xs text-slate-500">Monto: {Number.isFinite(total)?moneda(total):'—'}</p>}</div>
+          <strong className={'text-xl tabular-nums '+(puedeDebitar&&total>saldo?'text-red-600':'text-emerald-800')}>
+            {Number.isFinite(total)?moneda(puedeDebitar?saldo-total:total):'—'}
+          </strong>
+        </div>
+        {label('PIN administrativo de seis dígitos *',<input className={campo} required type="password" autoComplete="off" maxLength={6} inputMode="numeric" pattern="[0-9]{6}" disabled={guardando} value={form.pin} onChange={e=>actualizar('pin',e.target.value.replace(/\D/g,'').slice(0,6))}/>)}
+        {error&&<p role="alert" className="text-red-700 bg-red-50 rounded-xl p-3 text-sm">{error}</p>}
+        {incierto&&<p className="bg-amber-50 text-amber-900 text-sm p-3 rounded-xl">Los datos están bloqueados para reintentar la misma solicitud sin duplicar el movimiento.</p>}
+      </div>
+      <footer className="sticky bottom-0 bg-white border-t border-slate-200 p-4 flex justify-end gap-2">
+        <button type="button" onClick={cerrar} disabled={guardando} className={secund}>Cancelar</button>
+        <button type="submit" disabled={guardando||(!incierto&&puedeDebitar&&total>saldo)} className={prim}>{guardando?'Registrando…':incierto?'Reintentar mismo registro':esAnulacion?'Confirmar anulación':'Confirmar movimiento'}</button>
+      </footer>
+    </form>
+  </div>;
+}
+
+async function exportar(filtros,tipo) {
+  const rows=[];
+  let offset=0,total=0;
+  do {const r=await consultarHistorial(filtros,offset,500);total=Number(r.total);rows.push(...r.movimientos);offset+=r.movimientos.length;if(!r.movimientos.length)break;}while(offset<total);
+  const headers=['Fecha','Folio','Bolsa','Movimiento','Concepto','Beneficiario','Forma de pago','Referencia','Entrada','Salida','Saldo','Responsable','Estado'];
+  const datos=rows.map(r=>[fechaCorta(r.fecha),r.folio,nombreBolsa(r.categoria),TIPOS[r.tipo]||r.tipo,r.concepto,r.beneficiario||'',r.forma_pago||'',r.referencia_pago||'',
+    Math.max(0,Number(r.importe)),Math.max(0,-Number(r.importe)),Number(r.saldo),r.responsable,r.anulada?'Anulado':r.tipo==='anulacion'?'Reversión':'Registrado']);
+  const nombre='Tesoreria_Legacy_'+new Date().toISOString().slice(0,10);
+  if(tipo==='excel'){
+    const mod=await import('exceljs');
+    const ExcelJS=mod.default?.Workbook?mod.default:mod;
+    const workbook=new ExcelJS.Workbook();const ws=workbook.addWorksheet('Movimientos');
+    ws.addRow(['FONDO LEGACY · TESORERÍA INTERNA']);ws.mergeCells('A1:M1');
+    ws.getRow(1).font={bold:true,size:16,color:{argb:'FFFFFFFF'}};ws.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF065F46'}};
+    ws.addRow(['Filtro: '+(filtros.categoria?nombreBolsa(filtros.categoria):'Todas las bolsas')+' · '+(filtros.desde||'Inicio')+' a '+(filtros.hasta||'Hoy')]);ws.mergeCells('A2:M2');
+    ws.addRow(headers);ws.getRow(3).font={bold:true,color:{argb:'FFFFFFFF'}};ws.getRow(3).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF047857'}};
+    datos.forEach(row=>ws.addRow(row));[14,23,23,26,45,26,20,22,18,18,18,24,16].forEach((w,i)=>{ws.getColumn(i+1).width=w;});
+    [9,10,11].forEach(c=>{ws.getColumn(c).numFmt='"$"#,##0.00';});
+    ws.views=[{state:'frozen',ySplit:3}];ws.autoFilter={from:'A3',to:'M3'};
+    const blob=new Blob([await workbook.xlsx.writeBuffer()],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const url=URL.createObjectURL(blob);
+    try {const a=document.createElement('a');a.href=url;a.download=nombre+'.xlsx';document.body.appendChild(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  } else {
+    const {jsPDF}=await import('jspdf');
+    const autoTable=(await import('jspdf-autotable')).default;
+    const doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
+    doc.setFontSize(16);doc.setTextColor(6,95,70);doc.text('Fondo Legacy | Tesorería Interna',14,15);
+    doc.setFontSize(10);doc.setTextColor(71,85,105);doc.text((filtros.categoria?nombreBolsa(filtros.categoria):'Todas las bolsas')+' · '+(filtros.desde||'Inicio')+' a '+(filtros.hasta||'Hoy'),14,22);
+    autoTable(doc,{startY:28,head:[['Fecha','Folio','Bolsa / tipo','Concepto','Entrada','Salida','Saldo','Responsable','Estado']],
+      body:datos.map(r=>[r[0],r[1],r[2]+' / '+r[3],r[4],moneda(r[8]),moneda(r[9]),moneda(r[10]),r[11],r[12]]),
+      styles:{fontSize:8,cellPadding:2,overflow:'linebreak'},headStyles:{fillColor:[6,95,70]},columnStyles:{4:{halign:'right'},5:{halign:'right'},6:{halign:'right'}},margin:{left:10,right:10}});
+    doc.save(nombre+'.pdf');
+  }
+}
+
+export default function TesoreriaModule({categoriaInicial=''}) {
+  const [filtros,setFiltros]=useState(()=>filtrosVacios(BOLSAS.some(b=>b.id===categoriaInicial)?categoriaInicial:''));
+  const [borrador,setBorrador]=useState(filtros);
+  const [saldos,setSaldos]=useState(null);
+  const [inversiones,setInversiones]=useState([]);
+  const [inversionError,setInversionError]=useState('');
+  const [historial,setHistorial]=useState(null);
+  const [pagina,setPagina]=useState(1);
+  const [revision,setRevision]=useState(0);
+  const [loading,setLoading]=useState(true);
+  const [cargaHistorial,setCargaHistorial]=useState(true);
+  const [error,setError]=useState('');
+  const [errorHistorial,setErrorHistorial]=useState('');
+  const [notice,setNotice]=useState('');
+  const [modal,setModal]=useState(null);
+  const [exportando,setExportando]=useState('');
+  const [verInversiones,setVerInversiones]=useState(false);
+  const totalDisponible=useMemo(()=>saldos?sumar(saldos,'saldo'):null,[saldos]);
+  const refrescar=()=>setRevision(r=>r+1);
+  useEffect(()=>{
+    let activo=true;const ctl=new AbortController();setLoading(true);setError('');setInversionError('');
+    consultarSaldos(ctl.signal).then(r=>{if(activo)setSaldos(r);}).catch(e=>{if(activo){setSaldos(null);setError(e.message);}}).finally(()=>{if(activo)setLoading(false);});
+    consultarInversiones(ctl.signal).then(r=>{if(activo)setInversiones(r);}).catch(e=>{if(activo){setInversiones([]);setInversionError(e.message);}});
+    return()=>{activo=false;ctl.abort();};
+  },[revision]);
+  useEffect(()=>{
+    let activo=true;const ctl=new AbortController();setCargaHistorial(true);setErrorHistorial('');
+    consultarHistorial(filtros,(pagina-1)*PAGE,PAGE,ctl.signal).then(r=>{
+      if(activo){setHistorial(r);const max=Math.max(1,Math.ceil(Number(r.total)/PAGE));if(pagina>max)setPagina(max);}
+    }).catch(e=>{if(activo){setHistorial(null);setErrorHistorial(e.message);}}).finally(()=>{if(activo)setCargaHistorial(false);});
+    return()=>{activo=false;ctl.abort();};
+  },[filtros,pagina,revision]);
+  const elegirBolsa=(id)=>{
+    const f={...filtros,categoria:id};setFiltros(f);setBorrador(f);setPagina(1);
+  };
+  const aplicar=e=>{
+    e.preventDefault();if(borrador.desde&&borrador.hasta&&borrador.desde>borrador.hasta){setNotice('La fecha final debe ser igual o posterior a la inicial.');return;}
+    setNotice('');setFiltros({...borrador});setPagina(1);
+  };
+  const abrir=(tipo,operacion=null)=>{setNotice('');setModal({tipo,operacion});};
+  const exito=folio=>{setModal(null);setNotice('Movimiento registrado: '+folio);setPagina(1);refrescar();window.dispatchEvent(new Event('legacy:tesoreria-actualizada'));};
+  const verDocumento=async path=>{
+    const ventana=window.open('about:blank','_blank');
+    if(!ventana){setNotice('Permite ventanas emergentes para abrir el comprobante.');return;}
+    ventana.opener=null;
+    try{ventana.location.href=await abrirComprobante(path);}catch(e){ventana.close();setNotice(e.message);}
+  };
+  const descargar=async tipo=>{setExportando(tipo);setNotice('');try{await exportar(filtros,tipo);}catch(e){setNotice('No se pudo exportar: '+e.message);}finally{setExportando('');}};
+  const pagTotal=Math.max(1,Math.ceil(Number(historial?.total||0)/PAGE));
+  return <div className="bg-slate-50 min-h-full p-3 md:p-6 space-y-5">
+    <header className="flex flex-wrap justify-between items-start gap-3">
+      <div><h1 className="font-bold text-2xl md:text-3xl text-slate-900">Tesorería Interna</h1>
+        <p className="text-sm text-slate-600 mt-1">Control de los recursos administrativos del Fondo Legacy.</p></div>
+      <button onClick={refrescar} disabled={loading} type="button" className={secund}>{loading?'Actualizando…':'Actualizar'}</button>
+    </header>
+    <section className="rounded-2xl bg-emerald-900 text-white p-5 md:p-7 flex flex-wrap justify-between items-center gap-4">
+      <div><p className="text-emerald-100 text-sm">Saldo total disponible para administración</p>
+        <p className="font-bold text-3xl md:text-4xl tabular-nums mt-1">{loading?'…':moneda(totalDisponible)}</p>
+        <p className="text-emerald-200 text-xs mt-2">No incluye el ahorro de socios ni capital de préstamos.</p></div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={loading||!saldos} onClick={()=>abrir('retiro')} className={btn+' bg-white text-emerald-900 hover:bg-emerald-50'}>+ Registrar retiro</button>
+        <button type="button" disabled={loading||!saldos} onClick={()=>abrir('traspaso')} className={btn+' bg-emerald-800 border border-emerald-600 text-white'}>⇄ Traspasar</button>
+      </div>
+    </section>
+    {error&&<p role="alert" className="text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">No se pudo consultar los saldos. {error}</p>}
+    {notice&&<div role="status" className="bg-blue-50 border border-blue-200 p-3 rounded-xl text-blue-900 flex items-center justify-between gap-2"><span>{notice}</span><button onClick={()=>setNotice('')} className="text-xl" type="button" aria-label="Cerrar aviso">×</button></div>}
+    <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+      {BOLSAS.map(b=>{
+        const s=saldos?.find(r=>r.categoria===b.id);
+        return <button type="button" key={b.id} onClick={()=>elegirBolsa(b.id)}
+          className={'text-left rounded-2xl border p-4 transition hover:shadow-md '+b.fondo+' '+b.borde+' '+b.texto+(filtros.categoria===b.id?' ring-2 ring-offset-2 ring-emerald-600':'')}>
+          <div className="flex justify-between gap-2 items-center"><h2 className="font-semibold">{b.nombre}</h2><span className="text-xl" aria-hidden="true">{b.icono}</span></div>
+          <p className="text-xs mt-3">Saldo disponible</p><p className="text-2xl font-bold tabular-nums break-words">{loading?'…':moneda(s?.saldo)}</p>
+          <div className="border-t border-current/20 mt-3 pt-3 space-y-1 text-xs">
+            <div className="flex justify-between gap-2"><span>Interés distribuido</span><b>{moneda(s?.distribuido)}</b></div>
+            <div className="flex justify-between gap-2"><span>Otras entradas</span><b>{moneda(s?.otras_entradas)}</b></div>
+            <div className="flex justify-between gap-2"><span>Salidas</span><b>{moneda(s?.salidas)}</b></div>
+            {b.id==='inversiones'&&<div className="flex justify-between gap-2"><span>Capital invertido pendiente</span><b>{moneda(s?.capital_invertido)}</b></div>}
+          </div>
+          <p className="font-semibold text-xs mt-3">Ver movimientos →</p>
+        </button>;
+      })}
+    </section>
+    <section className="bg-white border border-slate-200 rounded-2xl p-4 md:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div><h2 className="font-bold text-slate-900">Control de inversiones</h2><p className="text-xs text-slate-500">Distingue el capital invertido del gasto definitivo y registra las recuperaciones.</p></div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={!saldos||loading} className={secund} onClick={()=>abrir('inversion')}>+ Registrar inversión</button>
+          <button type="button" disabled={!saldos||loading||!inversiones.length||!!inversionError} className={secund} onClick={()=>abrir('recuperacion')}>Registrar recuperación</button>
+          <button type="button" className={secund} onClick={()=>setVerInversiones(v=>!v)}>{verInversiones?'Ocultar':'Ver inversiones'} ({inversiones.length})</button>
+        </div>
+      </div>
+      {inversionError&&<p className="text-red-700 text-sm mt-2">No se pudieron consultar las inversiones. {inversionError}</p>}
+      {verInversiones&&<div className="overflow-x-auto mt-3">
+        {!inversiones.length?<p className="text-sm text-slate-500 py-4">Sin inversiones registradas.</p>:<table className="w-full text-sm text-left whitespace-nowrap">
+          <thead className="bg-slate-50 text-slate-600"><tr>{['Folio','Concepto','Fecha','Capital original','Capital pendiente','Rendimiento recibido','Estado'].map(t=><th key={t} className="px-3 py-2">{t}</th>)}</tr></thead>
+          <tbody>{inversiones.map(i=><tr key={i.id} className="border-b">
+            <td className="p-3 font-medium">{'INT-'+String(i.folio).padStart(8,'0')}</td><td className="p-3 whitespace-normal min-w-[160px]">{i.concepto}</td>
+            <td className="p-3">{fechaCorta(i.fecha)}</td><td className="p-3">{moneda(i.capital_original)}</td><td className="p-3 font-semibold">{moneda(i.capital_pendiente)}</td><td className="p-3">{moneda(i.rendimiento_recibido)}</td><td className="p-3">{Number(i.capital_pendiente)>0?'Activa':'Capital recuperado'}</td>
+          </tr>)}</tbody>
+        </table>}
+      </div>}
+    </section>
+    <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+      <div className="p-4 md:p-5 border-b flex flex-wrap justify-between gap-3 items-center">
+        <div><h2 className="font-bold text-lg text-slate-900">Historial de movimientos</h2><p className="text-xs text-slate-500">{filtros.categoria?nombreBolsa(filtros.categoria):'Todas las bolsas'} · Saldo histórico por orden de registro.</p></div>
+        <div className="flex gap-2">
+          <button disabled={!!exportando||cargaHistorial||!historial} onClick={()=>descargar('excel')} type="button" className={secund}>{exportando==='excel'?'Exportando…':'Excel ↓'}</button>
+          <button disabled={!!exportando||cargaHistorial||!historial} onClick={()=>descargar('pdf')} type="button" className={secund}>{exportando==='pdf'?'Exportando…':'PDF ↓'}</button>
+        </div>
+      </div>
+      <form className="p-4 md:p-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3 items-end" onSubmit={aplicar}>
+        {label('Bolsa',<select className={campo} value={borrador.categoria} onChange={e=>setBorrador(f=>({...f,categoria:e.target.value}))}><option value="">Todas</option>{BOLSAS.map(b=><option key={b.id} value={b.id}>{b.nombre}</option>)}</select>)}
+        {label('Movimiento',<select className={campo} value={borrador.tipo} onChange={e=>setBorrador(f=>({...f,tipo:e.target.value}))}><option value="">Todos</option>{Object.entries(TIPOS).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>)}
+        {label('Desde',<input className={campo} type="date" value={borrador.desde} onChange={e=>setBorrador(f=>({...f,desde:e.target.value}))}/>)}
+        {label('Hasta',<input className={campo} type="date" value={borrador.hasta} onChange={e=>setBorrador(f=>({...f,hasta:e.target.value}))}/>)}
+        {label('Buscar folio o concepto',<input className={campo} value={borrador.busqueda} onChange={e=>setBorrador(f=>({...f,busqueda:e.target.value}))} placeholder="Folio, proveedor…"/>)}
+        <div className="flex flex-wrap gap-2 sm:col-span-2 xl:col-span-5">
+          <button type="submit" className={prim}>Aplicar filtros</button>
+          <button type="button" onClick={()=>{const f=filtrosVacios();setFiltros(f);setBorrador(f);setPagina(1);}} className={secund}>Limpiar</button>
+        </div>
+      </form>
+      {errorHistorial&&<p className="text-red-700 p-4 bg-red-50" role="alert">No se pudo cargar el historial. {errorHistorial}</p>}
+      {cargaHistorial?<p className="p-8 text-center text-slate-500">Cargando movimientos…</p>:historial&&(
+        <div className="overflow-x-auto">
+          {historial.movimientos.length===0?<p className="p-8 text-center text-slate-500">No hay movimientos para estos filtros.</p>:<table className="w-full text-sm text-left whitespace-nowrap">
+            <thead className="bg-slate-50 text-slate-600 border-y"><tr>{['Fecha / folio','Bolsa / movimiento','Concepto / referencia','Entrada','Salida','Saldo','Responsable','Acciones'].map(h=><th scope="col" key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
+            <tbody>{historial.movimientos.map(r=><tr key={r.id_asiento} className="border-b border-slate-100 hover:bg-slate-50">
+              <td className="p-3"><p>{fechaCorta(r.fecha)}</p><p className="font-medium text-xs text-slate-500">{r.folio}</p></td>
+              <td className="p-3"><p className="font-medium">{nombreBolsa(r.categoria)}</p><p className="text-xs text-slate-500">{TIPOS[r.tipo]}</p>{r.anulada&&<span className="text-xs text-red-700">Anulado</span>}</td>
+              <td className="p-3 min-w-[190px] whitespace-normal"><p className="font-medium">{r.concepto}</p><p className="text-xs text-slate-500">{[r.beneficiario,r.forma_pago,r.referencia_pago].filter(Boolean).join(' · ')}</p>
+                {r.tipo==='recuperacion'&&<p className="text-xs text-indigo-700">Capital: {moneda(r.capital)} · Rendimiento: {moneda(r.rendimiento)}</p>}</td>
+              <td className="p-3 tabular-nums text-emerald-700 font-semibold">{Number(r.importe)>0?moneda(r.importe):'—'}</td>
+              <td className="p-3 tabular-nums text-red-700 font-semibold">{Number(r.importe)<0?moneda(-Number(r.importe)):'—'}</td>
+              <td className="p-3 tabular-nums font-semibold">{moneda(r.saldo)}</td>
+              <td className="p-3"><p>{r.responsable}</p><p className="text-xs text-slate-500">{horaLocal(r.registrado_en)}</p></td>
+              <td className="p-3 space-x-2">
+                {r.comprobante&&<button onClick={()=>verDocumento(r.comprobante)} type="button" className="text-blue-700 hover:underline">Comprobante</button>}
+                {r.operacion_id&&r.tipo!=='anulacion'&&!r.anulada&&<button disabled={!saldos||loading} onClick={()=>abrir('anulacion',r)} type="button" className="text-red-700 hover:underline disabled:opacity-40">Anular</button>}
+              </td>
+            </tr>)}</tbody>
+          </table>}
+        </div>
+      )}
+      <footer className="p-4 flex flex-wrap justify-between items-center gap-3 border-t border-slate-100 text-sm text-slate-600">
+        <span>{historial?Number(historial.total).toLocaleString('es-MX'):'—'} registros · 20 por página</span>
+        <div className="flex items-center gap-2"><button type="button" disabled={pagina<=1||cargaHistorial} onClick={()=>setPagina(p=>p-1)} className={secund}>Anterior</button><span>{pagina} / {pagTotal}</span><button type="button" disabled={pagina>=pagTotal||cargaHistorial} onClick={()=>setPagina(p=>p+1)} className={secund}>Siguiente</button></div>
+      </footer>
+    </section>
+    {modal&&saldos&&<ModalOperacion key={modal.tipo+String(modal.operacion?.operacion_id||'')} tipo={modal.tipo} bolsa={filtros.categoria} operacion={modal.operacion}
+      saldos={saldos} inversiones={inversiones} alCerrar={()=>setModal(null)} alGuardar={exito}/>}
+  </div>;
+}
