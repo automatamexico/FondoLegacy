@@ -200,15 +200,23 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
    {loading&&<p>Consultando saldo y préstamos…</p>}
    {!loading&&info&&!info.prestamos.length&&<p className="bg-amber-50 p-3 rounded-xl">El socio no tiene préstamos activos.</p>}
    {info&&p&&!resultado&&<>
-    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-     {[['Ahorro disponible',info.cifras.ahorro],['Deuda de cuotas',info.cifras.deuda],['Máximo aplicable',max]].map(([k,v])=><div key={k} className="bg-slate-50 border rounded-xl p-3"><p className="text-xs text-slate-600">{k}</p><p className="text-lg font-bold tabular-nums">{money(v)}</p></div>)}
+    <div className="grid grid-cols-2 gap-2">
+     {[['Ahorro disponible del socio',info.cifras.ahorro],['Máximo aplicable a este préstamo',max]].map(([k,v])=><div key={k} className="bg-slate-50 border rounded-xl p-3"><p className="text-xs text-slate-600">{k}</p><p className="text-lg font-bold tabular-nums">{money(v)}</p></div>)}
     </div>
-    <label className="block text-sm font-medium">Préstamo activo<select className={campo+' mt-1'} value={loan} disabled={congelado} onChange={e=>cambiar(setLoan,e.target.value)}>
-    {info.prestamos.map(z=><option key={z.id_prestamo} value={z.id_prestamo}>Préstamo #{z.id_prestamo} · Capital {money(z.saldo_capital)} · Cuotas {money(z.deuda)}</option>)}</select></label>
+    <label className="block text-sm font-medium">Selecciona el préstamo a pagar<select className={campo+' mt-1'} value={loan} disabled={congelado} onChange={e=>cambiar(setLoan,e.target.value)}>
+     {info.prestamos.map(z=><option key={z.id_prestamo} value={z.id_prestamo}>Préstamo #{z.id_prestamo} · Original {money(z.monto_solicitado)} · Resta por pagar {money(z.deuda)}</option>)}
+    </select></label>
+    <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3">
+     <h3 className="font-semibold text-slate-900 mb-2">Préstamo #{p.id_prestamo} seleccionado</h3>
+     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {[['Monto original del préstamo',p.monto_solicitado],['Capital pendiente (sin intereses)',p.saldo_capital],['Total por pagar (con intereses)',p.deuda]].map(([k,v])=><div key={k} className="min-w-0"><p className="text-xs text-slate-600">{k}</p><p className="font-bold tabular-nums text-slate-900">{money(v)}</p></div>)}
+     </div>
+     <p className="text-xs text-slate-600 mt-2">La compensación solo se aplica a este préstamo. Los demás préstamos del socio no se modifican.</p>
+    </div>
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
      {[['cuotas','Pago de cuotas con ahorro','De la más antigua a la más reciente, interés de cada cuota primero.'],['capital','Abono directo a capital','Conserva fechas y plazo; reduce las cuotas futuras. No paga vencidos.']].map(([v,t,d])=><button key={v} type="button" disabled={congelado} onClick={()=>cambiar(setModo,v)} className={'text-left rounded-xl border p-3 '+(modo===v?'border-emerald-600 bg-emerald-50':'border-slate-200')}><p className="font-semibold">{t}</p><p className="text-xs text-slate-600 mt-1">{d}</p></button>)}
     </div>
-    {modo==='capital'&&<p className="text-sm bg-blue-50 text-blue-800 p-3 rounded-xl">Capital total pendiente: {money(p.saldo_capital)}. Se conservan las cuotas vencidas o exigibles hoy, incluyendo {money(p.capital_exigible)} de capital. Máximo aplicable al capital de cuotas futuras: {money(max)}.</p>}
+    {modo==='capital'&&<p className="text-sm bg-blue-50 text-blue-800 p-3 rounded-xl">Solo se abona al capital del préstamo #{p.id_prestamo}. Se conservan las cuotas vencidas o exigibles hoy (capital reservado: {money(p.capital_exigible)}).</p>}
     <div className="flex items-end gap-2"><div className="flex-1"><label className="block text-sm mb-1 font-medium">Monto a aplicar</label><CampoMontoRetiro name="comp-monto" valor={monto} onChange={v=>cambiar(setMonto,v)} disabled={congelado}/></div>
     <button type="button" disabled={congelado||max<=0} onClick={()=>cambiar(setMonto,max.toFixed(2))} className="px-3 py-3 border rounded-xl text-sm">Aplicar máximo</button></div>
     {modo==='cuotas'&&<div><h3 className="font-semibold text-sm mb-2">Distribuir solo el interés cobrado</h3><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -217,14 +225,24 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
     <button type="button" className={btn} disabled={congelado||max<=0} onClick={previsualizar}>{busy&&!plan?'Calculando…':'Previsualizar compensación'}</button>
    </>}
    {plan&&!resultado&&<>
-    <div className="border border-emerald-200 bg-emerald-50 rounded-xl p-3">
-     <h3 className="font-bold mb-2">Resultado antes de autorizar</h3>
-     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-      {[['Ahorro restante',plan.ahorro_despues],['Capital restante',plan.capital_despues],['Cuotas pendientes después',plan.deuda_despues],['Capital que se aplica',plan.capital],['Interés que se aplica',plan.interes],['Deuda total socio después',plan.deuda_socio_despues]].map(([k,v])=><div key={k}><p className="text-xs text-slate-700">{k}</p><p className="font-bold tabular-nums">{money(v)}</p></div>)}
+    <div className="border border-emerald-200 bg-emerald-50 rounded-xl p-3 space-y-3">
+     <h3 className="font-bold">Resultado antes de autorizar · Préstamo #{plan.id_prestamo}</h3>
+     <div className="overflow-x-auto">
+      <table className="w-full text-sm text-left">
+       <thead><tr className="text-xs text-slate-600"><th className="pb-2 font-medium" scope="col">Concepto</th><th className="pb-2 pl-2 text-right font-medium" scope="col">Antes</th><th className="pb-2 pl-2 text-right font-medium" scope="col">Después</th></tr></thead>
+       <tbody>
+        {[['Ahorro disponible del socio',plan.ahorro_antes,plan.ahorro_despues],['Capital pendiente de este préstamo',plan.capital_antes,plan.capital_despues],['Total por pagar de este préstamo (con intereses)',plan.deuda_antes,plan.deuda_despues]].map(([k,v,w])=><tr key={k} className="border-t border-emerald-200"><th scope="row" className="py-2 pr-2 font-normal">{k}</th><td className="py-2 pl-2 text-right whitespace-nowrap tabular-nums">{money(v)}</td><td className="py-2 pl-2 text-right whitespace-nowrap font-bold tabular-nums text-emerald-900">{money(w)}</td></tr>)}
+       </tbody>
+      </table>
      </div>
+     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-emerald-200">
+      {[['Ahorro a utilizar',plan.monto],['Capital que se paga',plan.capital],['Interés que se paga',plan.interes]].map(([k,v])=><div key={k}><p className="text-xs text-slate-700">{k}</p><p className="font-bold tabular-nums">{money(v)}</p></div>)}
+     </div>
+     {modo==='capital'&&<p className="text-xs text-emerald-900">Importes de las cuotas futuras recalculados sobre el saldo insoluto. El abono no paga intereses ni modifica las fechas programadas.</p>}
     </div>
+    <h3 className="text-sm font-semibold">{modo==='capital'?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro'} #{plan.id_prestamo}</h3>
     <div className="overflow-x-auto max-h-56 overflow-y-auto border rounded-xl">
-    <table className="w-full text-sm text-left"><thead className="bg-slate-100 sticky top-0"><tr>{['Cuota','Fecha','Antes','Capital','Interés','Después'].map(h=><th className="p-2 whitespace-nowrap" key={h}>{h}</th>)}</tr></thead><tbody>
+    <table className="w-full text-sm text-left"><thead className="bg-slate-100 sticky top-0"><tr>{(modo==='capital'?['Cuota','Fecha','Cuota anterior','Capital de cuota','Interés de cuota','Cuota nueva']:['Cuota','Fecha','Pendiente antes','Capital aplicado','Interés aplicado','Pendiente después']).map(h=><th className="p-2 whitespace-nowrap" key={h}>{h}</th>)}</tr></thead><tbody>
     {(modo==='cuotas'?plan.pagos:plan.corrida).map(x=><tr key={x.id_pago} className="border-t"><td className="p-2">#{x.numero_pago}{x.devengado?' · exigible':''}</td><td className="p-2 whitespace-nowrap">{date(x.fecha)}</td>{['antes','capital','interes','despues'].map(k=><td key={k} className="p-2 tabular-nums">{money(x[k])}</td>)}</tr>)}
     </tbody></table></div>
     {modo==='cuotas'&&<p className="text-sm text-slate-700">Interés distribuido: {cats.map(([k,t])=>t+' '+money(plan.pagos.reduce((s,x)=>s+Number(x.reparto[k]||0),0))).join(' · ')} · Neto {money(plan.pagos.reduce((s,x)=>s+Number(x.reparto.intereses_neto||0),0))}</p>}
