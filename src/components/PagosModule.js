@@ -1,6 +1,7 @@
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/PagosModule.js
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import DistribuirPagoIntereses, { calcularBasePago, registrarPagoDistribuido } from './DistribuirPagoIntereses';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
@@ -86,16 +87,145 @@ function fmt12h(valor) {
   return fmtFechaHoraLarga(valor);
 }
 
+// Los mismos datos determinan la cifra de cada tarjeta y su listado de detalle.
+const TARJETAS_PAGOS = {
+  pendientes: { titulo: 'Pendientes del día', pagado: false },
+  proximos: { titulo: 'Próximos pagos (siguientes 3 días)', pagado: false },
+  recibidos: { titulo: 'Total recibido hoy', pagado: true },
+  vencidos: { titulo: 'Pagos vencidos', pagado: false },
+};
+const tarjetasVacias = () => ({ pendientes: [], proximos: [], recibidos: [], vencidos: [] });
+function filtrosTarjetasPagos(now = new Date()) {
+  const hoy = toDateInput(now);
+  const manana = toDateInput(new Date(now.getFullYear(), now.getMonth(), now.getDate()+1));
+  const hasta = toDateInput(new Date(now.getFullYear(), now.getMonth(), now.getDate()+3));
+  return {
+    pendientes: [['fecha_programada','eq.'+hoy],['estatus','eq.pendiente']],
+    proximos: [['fecha_programada','gte.'+manana],['fecha_programada','lte.'+hasta],['estatus','eq.pendiente']],
+    recibidos: [['fecha_pago','eq.'+hoy],['estatus','eq.pagado']],
+    vencidos: [['fecha_programada','lt.'+hoy],['estatus','eq.pendiente']],
+  };
+}
+async function leerJSONPagos(url, signal) {
+  const r = await fetch(url, { headers: { apikey: SUPABASE_ANON_KEY }, signal, cache:'no-store' });
+  if (!r.ok) throw new Error('No se pudo consultar el listado de pagos.');
+  const data = await r.json();
+  if (!Array.isArray(data)) throw new Error('Respuesta inválida al consultar pagos.');
+  return data;
+}
+async function cargarFilasTarjeta(filtros, signal) {
+  const filas = [];
+  let ultimo = null;
+  // Recorrer por ID, sin confiar en el límite de resultados del API ni sumar sólo la primera página.
+  // Se conserva el mismo filtro de fecha/estatus en cada consulta.
+  for (;;) {
+    const params = new URLSearchParams([
+      ...filtros,
+      ['select','id_pago,id_prestamo,id_socio,numero_pago,fecha_programada,fecha_pago,fecha_hora_pago,monto_pago,monto_pagado,interes_pagado,capital_pagado,forma_pago,estatus'],
+      ['order','id_pago.asc'], ['limit','500'],
+    ]);
+    if (ultimo !== null) params.append('id_pago','gt.'+ultimo);
+    const pagina = await leerJSONPagos(SUPABASE_URL+'/rest/v1/pagos_prestamos?'+params, signal);
+    if (!pagina.length) break;
+    filas.push(...pagina);
+    const siguiente = pagina[pagina.length-1].id_pago;
+    if (siguiente == null || String(siguiente) === String(ultimo)) throw new Error('No se pudo completar la consulta paginada.');
+    ultimo = siguiente;
+  }
+  return filas.sort((a,b) => String(a.fecha_programada || '').localeCompare(String(b.fecha_programada || '')) || Number(a.id_pago)-Number(b.id_pago));
+}
+async function cargarTarjetasPagos(signal) {
+  const filtros = filtrosTarjetasPagos();
+  const resultados = await Promise.all(Object.entries(filtros).map(async ([clave, f]) => [clave, await cargarFilasTarjeta(f, signal)]));
+  return Object.fromEntries(resultados);
+}
+async function consultarIdsPagos(tabla, campo, ids, select, signal) {
+  const valores = [...new Set(ids.filter(x => x != null).map(String))];
+  if (valores.some(x => !/^\d+$/.test(x))) throw new Error('Identificador inválido al consultar pagos.');
+  const filas = [];
+  for (let i=0; i<valores.length; i+=100) {
+    const params = new URLSearchParams({ [campo]:'in.('+valores.slice(i,i+100).join(',')+')',select });
+    filas.push(...await leerJSONPagos(SUPABASE_URL+'/rest/v1/'+tabla+'?'+params, signal));
+  }
+  return filas;
+}
+async function enriquecerTarjetaPagos(pagos, signal) {
+  const prestamos = await consultarIdsPagos('prestamos','id_prestamo',pagos.map(p=>p.id_prestamo),
+    'id_prestamo,id_socio,monto_solicitado,numero_plazos,interes,tipo_plazo,estatus',signal);
+  const prestamosMap = new Map(prestamos.map(p=>[String(p.id_prestamo),p]));
+  const socios = await consultarIdsPagos('socios','id_socio',
+    pagos.map(p=>p.id_socio ?? prestamosMap.get(String(p.id_prestamo))?.id_socio),
+    'id_socio,nombre,apellido_paterno,apellido_materno,telefono,email',signal);
+  const sociosMap = new Map(socios.map(s=>[String(s.id_socio),s]));
+  return pagos.map(pago => {
+    const prestamo = prestamosMap.get(String(pago.id_prestamo)) || null;
+    const id_socio = pago.id_socio ?? prestamo?.id_socio ?? null;
+    return { ...pago, id_socio, prestamo, socio:sociosMap.get(String(id_socio)) || null };
+  });
+}
+const nombreSocioTarjeta = (pago) => pago.socio
+  ? [pago.socio.nombre,pago.socio.apellido_paterno,pago.socio.apellido_materno].filter(Boolean).join(' ')
+  : 'Socio no localizado';
+const sumaTarjeta = (filas, pagado) => filas.reduce((s,p)=>s+Math.round(Number((pagado?p.monto_pagado:p.monto_pago)||0)*100),0)/100;
+
+const DetalleTarjetaPagos = ({ tipo, filas, cargando, error, cerrar }) => {
+  const tarjeta = TARJETAS_PAGOS[tipo];
+  return (
+    <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-label={tarjeta.titulo}>
+      <div className="bg-white rounded-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="sticky top-0 z-10 bg-white border-b p-4 flex flex-wrap items-center justify-between gap-3">
+          <div><h3 className="text-lg font-bold text-slate-900">{tarjeta.titulo}</h3>
+            {!cargando && !error && <p className="text-sm text-slate-600">{filas.length} pagos · {fmtMoney(sumaTarjeta(filas,tarjeta.pagado))}</p>}
+          </div>
+          <button type="button" onClick={cerrar} className="bg-slate-100 rounded-lg px-4 py-2">Cerrar</button>
+        </div>
+        <div className="p-4">
+          {cargando && <p className="text-slate-500">Cargando listado...</p>}
+          {error && <p role="alert" className="text-red-600">{error}</p>}
+          {!cargando && !error && !filas.length && <p className="text-slate-500">No hay pagos para esta tarjeta.</p>}
+          {!cargando && !error && filas.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left whitespace-nowrap">
+                <thead className="text-slate-700 border-b"><tr>
+                  <th className="py-3 px-3">Socio</th><th className="py-3 px-3">Préstamo / pago</th>
+                  <th className="py-3 px-3">{tarjeta.pagado?'Fecha de pago':'Fecha programada'}</th>
+                  <th className="py-3 px-3 text-right">{tarjeta.pagado?'Monto pagado':'Monto pendiente'}</th>
+                </tr></thead>
+                <tbody>{filas.map(pago=>(
+                  <tr key={pago.id_pago} className="border-b border-slate-100">
+                    <td className="px-3 py-3"><p className="font-medium text-slate-900">{nombreSocioTarjeta(pago)}</p><p className="text-xs text-slate-500">Socio #{pago.id_socio ?? '—'}</p></td>
+                    <td className="px-3 py-3">#{pago.id_prestamo} / #{pago.numero_pago}</td>
+                    <td className="px-3 py-3">{tarjeta.pagado
+                      ? (pago.fecha_hora_pago ? fmtFechaHoraLarga(pago.fecha_hora_pago) : fmtLongDate(pago.fecha_pago))
+                      : fmtLongDate(pago.fecha_programada)}</td>
+                    <td className="px-3 py-3 text-right font-semibold tabular-nums">{fmtMoney(tarjeta.pagado?pago.monto_pagado:pago.monto_pago)}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const PagosModule = ({ idSocio }) => {
-  // ---------- TARJETAS (SIN CAMBIOS) ----------
+  // ---------- TARJETAS ----------
   const [loading, setLoading] = useState(true);
   const [dashError, setDashError] = useState(null);
-
-  const [pendientesHoy, setPendientesHoy] = useState(0);
-  const [proximos, setProximos] = useState(0);
-  const [recibidosHoyCount, setRecibidosHoyCount] = useState(0);
-  const [recibidosHoyMonto, setRecibidosHoyMonto] = useState(0);
-  const [vencidos, setVencidos] = useState(0);
+  const [tarjetas, setTarjetas] = useState(tarjetasVacias);
+  const cargaTarjetasRef = useRef(null);
+  const [detalleTarjeta, setDetalleTarjeta] = useState(null);
+  const [filasDetalleTarjeta, setFilasDetalleTarjeta] = useState([]);
+  const [cargandoDetalleTarjeta, setCargandoDetalleTarjeta] = useState(false);
+  const [errorDetalleTarjeta, setErrorDetalleTarjeta] = useState('');
+  const detalleTarjetaRef = useRef(null);
+  const pendientesHoy = tarjetas.pendientes.length;
+  const proximos = tarjetas.proximos.length;
+  const recibidosHoyCount = tarjetas.recibidos.length;
+  const recibidosHoyMonto = sumaTarjeta(tarjetas.recibidos, true);
+  const vencidos = tarjetas.vencidos.length;
   const [showVencidosModal, setShowVencidosModal] =
   useState(false);
 
@@ -114,52 +244,61 @@ const [prestamoVencidoAbierto, setPrestamoVencidoAbierto] =
 const [detalleVencidoAbierto, setDetalleVencidoAbierto] =
   useState(null);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const now = new Date();
-        const hoy = toDateInput(now);
-        const d1 = toDateInput(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
-        const d2 = toDateInput(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2));
-        const d3 = toDateInput(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3));
-
-        const r1 = await fetch(
-          `${SUPABASE_URL}/rest/v1/pagos_prestamos?fecha_programada=eq.${hoy}&estatus=eq.pendiente&select=id_pago`,
-          { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', 'Range-Unit': 'items', Range: '0-0' } }
-        );
-        const c1 = parseInt(r1.headers.get('content-range')?.split('/')?.[1] || '0', 10);
-        setPendientesHoy(c1);
-
-        const r2 = await fetch(
-          `${SUPABASE_URL}/rest/v1/pagos_prestamos?or=(fecha_programada.eq.${d1},fecha_programada.eq.${d2},fecha_programada.eq.${d3})&estatus=eq.pendiente&select=id_pago`,
-          { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', 'Range-Unit': 'items', Range: '0-0' } }
-        );
-        const c2 = parseInt(r2.headers.get('content-range')?.split('/')?.[1] || '0', 10);
-        setProximos(c2);
-
-        const r3 = await fetch(
-          `${SUPABASE_URL}/rest/v1/pagos_prestamos?fecha_pago=eq.${hoy}&select=monto_pagado`,
-          { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
-        );
-        const data3 = await r3.json();
-        setRecibidosHoyCount(data3.length);
-        setRecibidosHoyMonto(data3.reduce((s, x) => s + Number(x.monto_pagado || 0), 0));
-
-        const r4 = await fetch(
-          `${SUPABASE_URL}/rest/v1/pagos_prestamos?fecha_programada=lt.${hoy}&estatus=eq.pendiente&select=id_pago`,
-          { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', 'Range-Unit': 'items', Range: '0-0' } }
-        );
-        const c4 = parseInt(r4.headers.get('content-range')?.split('/')?.[1] || '0', 10);
-        setVencidos(c4);
-
-        setDashError(null);
-      } catch (e) {
-        setDashError('No se pudieron cargar las métricas.');
-      } finally {
-        setLoading(false);
+  const refrescarTarjetas = useCallback(async () => {
+    cargaTarjetasRef.current?.abort();
+    const controller = new AbortController();
+    cargaTarjetasRef.current = controller;
+    try {
+      const datos = await cargarTarjetasPagos(controller.signal);
+      if (cargaTarjetasRef.current !== controller || controller.signal.aborted) return;
+      setTarjetas(datos);
+      setDashError(null);
+    } catch (_) {
+      if (cargaTarjetasRef.current === controller && !controller.signal.aborted) {
+        setDashError('No se pudieron actualizar las métricas. Vuelve a intentar.');
       }
-    })();
+    } finally {
+      if (cargaTarjetasRef.current === controller && !controller.signal.aborted) setLoading(false);
+    }
   }, []);
+  useEffect(() => {
+    refrescarTarjetas();
+    const alVolver = () => { if (!document.hidden) refrescarTarjetas(); };
+    window.addEventListener('focus', alVolver);
+    window.addEventListener('legacy:pago-registrado', refrescarTarjetas);
+    document.addEventListener('visibilitychange', alVolver);
+    const intervalo = setInterval(alVolver, 60000);
+    return () => {
+      cargaTarjetasRef.current?.abort();
+      detalleTarjetaRef.current?.abort();
+      window.removeEventListener('focus', alVolver);
+      window.removeEventListener('legacy:pago-registrado', refrescarTarjetas);
+      document.removeEventListener('visibilitychange', alVolver);
+      clearInterval(intervalo);
+    };
+  }, [refrescarTarjetas]);
+
+  const abrirDetalleTarjeta = async (tipo) => {
+    detalleTarjetaRef.current?.abort();
+    const controller = new AbortController();
+    detalleTarjetaRef.current = controller;
+    setDetalleTarjeta(tipo);
+    setFilasDetalleTarjeta([]);
+    setErrorDetalleTarjeta('');
+    setCargandoDetalleTarjeta(true);
+    try {
+      const filas = await enriquecerTarjetaPagos(tarjetas[tipo], controller.signal);
+      if (!controller.signal.aborted) setFilasDetalleTarjeta(filas);
+    } catch (error) {
+      if (!controller.signal.aborted) setErrorDetalleTarjeta(error.message || 'No se pudo consultar el listado.');
+    } finally {
+      if (!controller.signal.aborted) setCargandoDetalleTarjeta(false);
+    }
+  };
+  const cerrarDetalleTarjeta = () => {
+    detalleTarjetaRef.current?.abort();
+    setDetalleTarjeta(null);
+  };
 
   // ---------- BUSCAR SOCIO (solo input) + flujo ver préstamos / pago ----------
   const [buscarSocioTerm, setBuscarSocioTerm] = useState('');
@@ -192,6 +331,7 @@ const [detalleVencidoAbierto, setDetalleVencidoAbierto] =
   // Confirmación final
   const [showConfirm, setShowConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
+  const guardandoPagoRef = useRef(false);
 
   // Modal ver nota
   const [showNotaModal, setShowNotaModal] = useState(false);
@@ -254,173 +394,22 @@ const [ordenHistorial, setOrdenHistorial] = useState({
   };
 
 const abrirPagosVencidos = async () => {
+  detalleTarjetaRef.current?.abort();
+  const controller = new AbortController();
+  detalleTarjetaRef.current = controller;
   setShowVencidosModal(true);
   setLoadingVencidos(true);
   setErrorVencidos('');
   setPagosVencidosList([]);
   setPrestamoVencidoAbierto(null);
   setDetalleVencidoAbierto(null);
-
   try {
-    const hoy = toDateInput(new Date());
-
-    // ================= PAGOS VENCIDOS =================
-    const pagosRes = await fetch(
-      `${SUPABASE_URL}/rest/v1/pagos_prestamos?fecha_programada=lt.${hoy}&estatus=eq.pendiente&select=id_pago,id_prestamo,id_socio,numero_pago,fecha_programada,monto_pago,estatus&order=fecha_programada.asc`,
-      {
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        },
-      }
-    );
-
-    if (!pagosRes.ok) {
-      const detalle = await pagosRes.text();
-
-      throw new Error(
-        `No se pudieron cargar los pagos vencidos: ${detalle}`
-      );
-    }
-
-    const pagosData = await pagosRes.json();
-
-    if (!pagosData || pagosData.length === 0) {
-      setPagosVencidosList([]);
-      return;
-    }
-
-    // ================= PRÉSTAMOS RELACIONADOS =================
-    const prestamosIds = [
-      ...new Set(
-        pagosData
-          .map((pago) => pago.id_prestamo)
-          .filter(Boolean)
-      ),
-    ];
-
-    let prestamosData = [];
-
-    if (prestamosIds.length > 0) {
-      const prestamosRes = await fetch(
-        `${SUPABASE_URL}/rest/v1/prestamos?id_prestamo=in.(${prestamosIds.join(
-          ','
-        )})&select=id_prestamo,id_socio,monto_solicitado,numero_plazos,interes,tipo_plazo,estatus`,
-        {
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          },
-        }
-      );
-
-      if (!prestamosRes.ok) {
-        const detalle = await prestamosRes.text();
-
-        throw new Error(
-          `No se pudieron cargar los préstamos: ${detalle}`
-        );
-      }
-
-      prestamosData = await prestamosRes.json();
-    }
-
-    const prestamosMap = new Map();
-
-    prestamosData.forEach((prestamo) => {
-      prestamosMap.set(
-        String(prestamo.id_prestamo),
-        prestamo
-      );
-    });
-
-    // Obtener el socio desde pagos_prestamos o desde prestamos
-    const sociosIds = [
-      ...new Set(
-        pagosData
-          .map((pago) => {
-            const prestamo = prestamosMap.get(
-              String(pago.id_prestamo)
-            );
-
-            return pago.id_socio || prestamo?.id_socio;
-          })
-          .filter(Boolean)
-      ),
-    ];
-
-    // ================= SOCIOS =================
-    let sociosData = [];
-
-    if (sociosIds.length > 0) {
-      const sociosRes = await fetch(
-        `${SUPABASE_URL}/rest/v1/socios?id_socio=in.(${sociosIds.join(
-          ','
-        )})&select=id_socio,nombre,apellido_paterno,apellido_materno,telefono,email`,
-        {
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          },
-        }
-      );
-
-      if (!sociosRes.ok) {
-        const detalle = await sociosRes.text();
-
-        throw new Error(
-          `No se pudieron cargar los socios: ${detalle}`
-        );
-      }
-
-      sociosData = await sociosRes.json();
-    }
-
-    const sociosMap = new Map();
-
-    sociosData.forEach((socio) => {
-      sociosMap.set(
-        String(socio.id_socio),
-        socio
-      );
-    });
-
-    // ================= UNIR INFORMACIÓN =================
-    const pagosEnriquecidos = pagosData.map((pago) => {
-      const prestamo =
-        prestamosMap.get(String(pago.id_prestamo)) ||
-        null;
-
-      const idSocioReal =
-        pago.id_socio ||
-        prestamo?.id_socio ||
-        null;
-
-      const socio =
-        sociosMap.get(String(idSocioReal)) ||
-        null;
-
-      return {
-        ...pago,
-        id_socio: idSocioReal,
-        socio,
-        prestamo,
-      };
-    });
-
-    setPagosVencidosList(pagosEnriquecidos);
+    const filas = await enriquecerTarjetaPagos(tarjetas.vencidos, controller.signal);
+    if (!controller.signal.aborted) setPagosVencidosList(filas);
   } catch (error) {
-    console.error(
-      'ERROR CARGANDO PAGOS VENCIDOS:',
-      error
-    );
-
-    setErrorVencidos(
-      error.message ||
-        'No se pudieron cargar los pagos vencidos.'
-    );
+    if (!controller.signal.aborted) setErrorVencidos(error.message || 'No se pudieron cargar los pagos vencidos.');
   } finally {
-    setLoadingVencidos(false);
+    if (!controller.signal.aborted) setLoadingVencidos(false);
   }
 };
 
@@ -691,61 +680,26 @@ const pagarDesdeVencidos = (pago) => {
       alert('Indique el monto de la multa por hoja.');
       return;
     }
+    try { calcularBasePago(montoIngresado, prestamoMeta); }
+    catch (error) { alert(error.message); return; }
     setShowConfirm(true);
   };
 
   // Guardar pago (sin parciales: siempre estatus = "pagado")
-  const confirmarAplicacionPago = async () => {
-    if (!pagoTarget || !prestamoMeta) return;
+  const confirmarAplicacionPago = async (distribucion) => {
+    if (!pagoTarget || !prestamoMeta || !prestamoSel || guardandoPagoRef.current) return;
+    guardandoPagoRef.current = true;
     setSaving(true);
     try {
-      const monto = Number(montoIngresado);
-
-      // Calcula interés/capital
-      const capitalEstimado = Number(prestamoMeta.monto_solicitado) / Number(prestamoMeta.numero_plazos || 1);
-      const interesEstimado = Number(prestamoMeta.monto_solicitado) * (Number(prestamoMeta.interes) / 100);
-      const interes_pagado = Math.min(monto, interesEstimado);
-      const capital_pagado = Math.max(monto - interes_pagado, 0);
-
-      // Fecha/hora local sin 'Z'
       const nowLocalPlain = localPlainDateTime();
-      const soloFecha = nowLocalPlain.slice(0, 10);
-
-    const body = {
-  fecha_pago: soloFecha,
-  fecha_hora_pago: nowLocalPlain,
-  estatus: 'pagado',
-  monto_pagado: monto,
-  interes_pagado,
-  capital_pagado,
-  forma_pago: formaPago,
-  nota: textoMayusculas(nota) || null
-};
-
-      const r = await fetch(
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_pago=eq.${pagoTarget.id_pago}`,
-        {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${SUPABASE_ANON_KEY}`
-          },
-          body: JSON.stringify(body)
-        }
-      );
-     if (!r.ok) {
-  const detalleError = await r.text();
-
-  console.error(
-    'ERROR REGISTRANDO PAGO:',
-    detalleError
-  );
-
-  throw new Error(
-    `No se pudo registrar el pago: ${detalleError}`
-  );
-}
+      await registrarPagoDistribuido({
+        idPago: pagoTarget.id_pago,
+        idPrestamo: prestamoSel.id_prestamo,
+        distribucion,
+        formaPago,
+        nota: textoMayusculas(nota) || null,
+        fechaHora: nowLocalPlain,
+      });
 
       // NUEVO: si seleccionó "Multa por hoja = Sí", registrar en pago_multas
       if (multaHoja === 'si' && Number(montoMultaHoja) > 0 && socioSel?.id_socio) {
@@ -775,10 +729,8 @@ const pagarDesdeVencidos = (pago) => {
         }
       }
 
-      // Refrescar lista del modal
-      await abrirRealizarPago();
-
-      // Cerrar sub-modales y limpiar
+      // Cerrar sub-modales y limpiar después del guardado confirmado.
+      // El evento emitido por el guardado también refresca las tarjetas.
       setShowConfirm(false);
       setShowMontoModal(false);
       setPagoTarget(null);
@@ -787,6 +739,8 @@ const pagarDesdeVencidos = (pago) => {
       setNota('');
       setMultaHoja('no');
       setMontoMultaHoja('');
+      try { await abrirRealizarPago(); }
+      catch (_) { alert('Pago registrado. No fue posible refrescar el historial; vuelve a abrirlo.'); }
     } catch (e) {
   console.error(
     'ERROR COMPLETO AL APLICAR PAGO:',
@@ -798,6 +752,7 @@ const pagarDesdeVencidos = (pago) => {
       'No se pudo registrar el pago.'
   );
 } finally {
+      guardandoPagoRef.current = false;
       setSaving(false);
     }
   };
@@ -902,7 +857,7 @@ const pagosVencidosAgrupados = useMemo(() => {
 }, [pagosVencidosList]);
   return (
     <div className="p-6 space-y-6">
-      {/* Encabezado y tarjetas (SIN CAMBIOS) */}
+      {/* Encabezado y tarjetas de pagos */}
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-bold text-slate-900 mb-2">Pagos</h2>
@@ -910,41 +865,46 @@ const pagosVencidosAgrupados = useMemo(() => {
         </div>
   </div>
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-        <div className="bg-white rounded-2xl border border-slate-200 p-6">
+        <button type="button" onClick={() => abrirDetalleTarjeta('pendientes')} disabled={loading || !!dashError} className="text-left bg-white rounded-2xl border border-slate-200 p-6 hover:border-red-400 hover:shadow-md transition-all disabled:opacity-70">
           <div className="flex items-center space-x-3 mb-2">
             <div className="w-10 h-10 bg-red-100 rounded-xl flex items-center justify-center"><span className="text-red-600">⏲️</span></div>
             <div>
               <h3 className="font-semibold text-slate-900">Pendientes del día</h3>
-              <p className="text-2xl font-bold text-red-600">{pendientesHoy}</p>
+              <p className="text-2xl font-bold text-red-600">{loading || dashError ? '—' : pendientesHoy}</p>
               {dashError && <p className="text-xs text-red-500">{dashError}</p>}
             </div>
           </div>
-        </div>
+          <p className="text-xs text-slate-600 mt-1">Clic para consultar</p>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-6">
+        <button type="button" onClick={() => abrirDetalleTarjeta('proximos')} disabled={loading || !!dashError} className="text-left bg-white rounded-2xl border border-slate-200 p-6 hover:border-yellow-400 hover:shadow-md transition-all disabled:opacity-70">
           <div className="flex items-center space-x-3 mb-2">
             <div className="w-10 h-10 bg-yellow-100 rounded-xl flex items-center justify-center"><span className="text-yellow-600">📅</span></div>
             <div>
               <h3 className="font-semibold text-slate-900">Próximos pagos</h3>
-              <p className="text-2xl font-bold text-yellow-600">{proximos}</p>
+              <p className="text-xs text-slate-500">Siguientes 3 días</p>
+              <p className="text-2xl font-bold text-yellow-600">{loading || dashError ? '—' : proximos}</p>
             </div>
           </div>
-        </div>
+          <p className="text-xs text-slate-600 mt-1">Clic para consultar</p>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-6">
+        <button type="button" onClick={() => abrirDetalleTarjeta('recibidos')} disabled={loading || !!dashError} className="text-left bg-white rounded-2xl border border-slate-200 p-6 hover:border-green-400 hover:shadow-md transition-all disabled:opacity-70">
           <div className="flex items-center space-x-3 mb-2">
             <div className="w-10 h-10 bg-green-100 rounded-xl flex items-center justify-center"><span className="text-green-600">💵</span></div>
             <div>
               <h3 className="font-semibold text-slate-900">Total recibido hoy</h3>
-              <p className="text-2xl font-bold text-green-600">{fmtMoney(recibidosHoyMonto)}</p>
-              <p className="text-sm text-slate-600">{recibidosHoyCount} pagos</p>
+              <p className="text-2xl font-bold text-green-600">{loading || dashError ? '—' : fmtMoney(recibidosHoyMonto)}</p>
+              <p className="text-sm text-slate-600">{loading || dashError ? '—' : recibidosHoyCount} pagos</p>
             </div>
           </div>
-        </div>
+          <p className="text-xs text-slate-600 mt-1">Clic para consultar</p>
+        </button>
 
       <button
   type="button"
   onClick={abrirPagosVencidos}
+  disabled={loading || !!dashError}
   className="
     w-full
     text-left
@@ -972,7 +932,7 @@ const pagosVencidosAgrupados = useMemo(() => {
       </h3>
 
       <p className="text-2xl font-bold text-purple-600">
-        {vencidos}
+        {loading || dashError ? '—' : vencidos}
       </p>
 
       <p className="text-xs text-purple-600 mt-1">
@@ -983,6 +943,9 @@ const pagosVencidosAgrupados = useMemo(() => {
 </button>
       </div>
 
+      {dashError && <button type="button" onClick={refrescarTarjetas} className="text-sm text-blue-700 underline">Reintentar métricas</button>}
+      {detalleTarjeta && <DetalleTarjetaPagos tipo={detalleTarjeta} filas={filasDetalleTarjeta}
+        cargando={cargandoDetalleTarjeta} error={errorDetalleTarjeta} cerrar={cerrarDetalleTarjeta} />}
       {/* === BUSCAR SOCIO (solo input + flujo Prestamos/Pago) === */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6">
         <h3 className="text-lg font-semibold text-slate-900 mb-3">Buscar Socio</h3>
@@ -1882,7 +1845,7 @@ const pagosVencidosAgrupados = useMemo(() => {
       )}
 
       {/* SUB-MODAL: ingresar monto + forma de pago + nota + (NUEVO) Multa por hoja */}
-      {showMontoModal && pagoTarget && (
+      {showMontoModal && !showConfirm && pagoTarget && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-xl p-5">
             <h3 className="text-lg font-semibold mb-3">Realizar pago — # {pagoTarget.numero_pago}</h3>
@@ -1989,30 +1952,11 @@ const pagosVencidosAgrupados = useMemo(() => {
         </div>
       )}
 
-      {/* CONFIRMACIÓN FINAL */}
+      {/* DISTRIBUCIÓN Y CONFIRMACIÓN FINAL */}
       {showConfirm && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-xl p-5 text-center">
-            <h3 className="text-lg font-semibold mb-3">¿Está seguro que desea aplicar el pago ahora?</h3>
-            <p className="text-slate-700 mb-5">Se registrará el pago con el monto indicado.</p>
-            <div className="flex justify-center gap-3">
-              <button
-                className="px-4 py-2 rounded-lg bg-slate-100"
-                onClick={() => setShowConfirm(false)}
-                disabled={saving}
-              >
-                Cancelar
-              </button>
-              <button
-                className={`px-4 py-2 rounded-lg text-white ${saving ? 'bg-emerald-400 cursor-wait' : 'bg-emerald-600 hover:bg-emerald-700'}`}
-                onClick={confirmarAplicacionPago}
-                disabled={saving}
-              >
-                {saving ? 'Aplicando…' : 'Aceptar'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <DistribuirPagoIntereses monto={montoIngresado} prestamo={prestamoMeta}
+          onCancelar={() => setShowConfirm(false)} onConfirmar={confirmarAplicacionPago}
+          guardando={saving} />
       )}
 
 {/* MODAL: HISTORIAL DE PAGOS DEL SOCIO */}
