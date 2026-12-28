@@ -1,3 +1,4 @@
+import SaldoPrestamo, { CAMPOS_PRESTAMO_SALDO, calcularSaldoActual, agruparSaldosPrestamos, leerFilasSaldoPrestamos, leerPrestamosSaldoSocio } from './SaldoPrestamo';
 import EstadoOrigenPago from './EstadoOrigenPago';
 import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, nombreCuota } from '../utils/foliosPagos';
 import CompensacionAhorroModal, {etiquetaPago} from './CompensacionAhorroModal';
@@ -1206,7 +1207,8 @@ const localPlainDateTime = () => {
       );
       if (!response.ok) throw new Error('Error al cargar préstamos del socio');
       const data = await response.json();
-      setPrestamosList(data);
+      const filas = await leerFilasSaldoPrestamos(fetch, SUPABASE_URL, {apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${SUPABASE_ANON_KEY}`}, data);
+      setPrestamosList(agruparSaldosPrestamos(data, filas));
       await Promise.all((data || []).map(p => checkAndMarkLiquidado(p.id_prestamo)));
     } catch (err) {
       setError(err.message);
@@ -1273,32 +1275,11 @@ const localPlainDateTime = () => {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(
-      `${SUPABASE_URL}/rest/v1/prestamos?id_socio=eq.${socio.id_socio}&eliminado=eq.false&order=fecha_solicitud.desc&select=id_prestamo,numero_prestamo_socio,monto_solicitado,fecha_solicitud,fecha_hora_solicitud,numero_plazos,tipo_plazo,interes`,
-        { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
-      );
-      if (!response.ok) throw new Error('Error al cargar préstamos del socio');
-
-      const data = await response.json();
-      const prestamosConEstado = await Promise.all(
-        data.map(async (prestamo) => {
-          const totalPagosProgramadosResponse = await fetch(
-            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&clase_pago=eq.cuota&select=count`,
-            { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', Range: '0-0', 'Range-Unit': 'items' } }
-          );
-          const totalRange = totalPagosProgramadosResponse.headers.get('content-range') || '0/0';
-          const totalPagosProgramados = parseInt(totalRange.split('/')[1], 10) || 0;
-
-          const pagosPagadosResponse = await fetch(
-            `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&estatus=eq.pagado&clase_pago=eq.cuota&select=count`,
-            { headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, Prefer: 'count=exact', Range: '0-0', 'Range-Unit': 'items' } }
-          );
-          const pagadosRange = pagosPagadosResponse.headers.get('content-range') || '0/0';
-          const pagosPagados = parseInt(pagadosRange.split('/')[1], 10) || 0;
-
-          return { ...prestamo, isPaid: totalPagosProgramados > 0 && pagosPagados === totalPagosProgramados };
-        })
-      );
+      const headers = {apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`};
+      const data = (await leerPrestamosSaldoSocio(fetch, SUPABASE_URL, headers, socio.id_socio, true))
+        .sort((a,b) => String(b.fecha_solicitud || '').localeCompare(String(a.fecha_solicitud || '')) || Number(b.id_prestamo)-Number(a.id_prestamo));
+      const filas = await leerFilasSaldoPrestamos(fetch, SUPABASE_URL, headers, data);
+      const prestamosConEstado = agruparSaldosPrestamos(data, filas).map(p => ({...p, isPaid:p.cuotasSaldadas}));
 
       setSocioPrestamos(prestamosConEstado);
     } catch (err) {
@@ -1358,15 +1339,30 @@ return {
   };
 
   const handleVerDetallesPrestamo = async (prestamo) => {
-    setSelectedPrestamo(prestamo);
+    setSelectedPrestamo({...prestamo,saldoActual:null});
+    setHistorialPagosPrestamo([]);
+    setSocioPrestamos(prev => prev.map(p => String(p.id_prestamo) === String(prestamo.id_prestamo) ? {...p,saldoActual:null} : p));
+    setPrestamosList(prev => prev.map(p => String(p.id_prestamo) === String(prestamo.id_prestamo) ? {...p,saldoActual:null} : p));
     setShowDetailsModal(true);
     setLoading(true);
     setError(null);
     try {
-      const data = await leerPagosCompletos(fetch,
-        `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota`,
-        {apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${SUPABASE_ANON_KEY}`});
-      setHistorialPagosPrestamo(await cargarFoliosPagos(data.sort((a,b)=>String(a.fecha_programada).localeCompare(String(b.fecha_programada))||Number(a.id_pago)-Number(b.id_pago))));
+      const headers = {apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${SUPABASE_ANON_KEY}`};
+      const [data, metaRes] = await Promise.all([
+        leerPagosCompletos(fetch,
+          `${SUPABASE_URL}/rest/v1/pagos_prestamos?id_prestamo=eq.${prestamo.id_prestamo}&select=id_pago,id_prestamo,numero_pago,clase_pago,interes_programado,compensacion_id,fecha_programada,monto_pago,fecha_pago,fecha_hora_pago,monto_pagado,interes_pagado,capital_pagado,estatus,forma_pago,nota`, headers),
+        fetch(`${SUPABASE_URL}/rest/v1/prestamos?id_prestamo=eq.${prestamo.id_prestamo}&select=${CAMPOS_PRESTAMO_SALDO}`, {headers,cache:'no-store'})
+      ]);
+      if (!metaRes.ok) throw new Error('No se pudo actualizar el saldo del préstamo.');
+      const meta = (await metaRes.json())?.[0];
+      if (!meta || String(meta.id_prestamo) !== String(prestamo.id_prestamo)) throw new Error('No se encontró el préstamo.');
+      const pagos = await cargarFoliosPagos(data.sort((a,b)=>String(a.fecha_programada).localeCompare(String(b.fecha_programada))||Number(a.id_pago)-Number(b.id_pago)));
+      const saldoActual = calcularSaldoActual(meta, pagos);
+      const actualizado = {...meta, saldoActual, isPaid: saldoActual.estado === 'ok' && saldoActual.total === 0};
+      setSelectedPrestamo(prev => String(prev?.id_prestamo) === String(meta.id_prestamo) ? {...prev,...actualizado} : prev);
+      setSocioPrestamos(prev => prev.map(p => String(p.id_prestamo) === String(meta.id_prestamo) ? {...p,...actualizado} : p));
+      setPrestamosList(prev => prev.map(p => String(p.id_prestamo) === String(meta.id_prestamo) ? {...p,...actualizado} : p));
+      setHistorialPagosPrestamo(pagos);
       await checkAndMarkLiquidado(prestamo.id_prestamo);
     } catch (err) {
       setError(err.message);
@@ -4522,6 +4518,7 @@ if (garantiasParaGuardar.length > 0) {
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">ID Préstamo</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Monto Original</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Pago por periodo</th>
+                    <th className="text-left py-3 px-4 font-semibold text-slate-700">Saldo pendiente</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Tasa</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Vencimiento</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Estado</th>
@@ -4538,6 +4535,7 @@ if (garantiasParaGuardar.length > 0) {
                       <td className="py-4 px-4 font-medium text-slate-900">
                         {formatCurrency(parseFloat(prestamo.pago_requerido) || 0)}
                       </td>
+                      <td className="py-4 px-4"><SaldoPrestamo saldo={prestamo.saldoActual} compacto /></td>
                       <td className="py-4 px-4 text-orange-600 font-medium">{prestamo.interes}%</td>
                       <td className="py-4 px-4 text-slate-700">{prestamo.fecha_vencimiento}</td>
                       <td className="py-4 px-4">
@@ -4605,6 +4603,7 @@ if (garantiasParaGuardar.length > 0) {
     prestamo.fecha_solicitud
   )}
 </p>
+                    <SaldoPrestamo saldo={prestamo.saldoActual} compacto />
                     {prestamo.isPaid && (
                       <span className="inline-block mt-2 px-2 py-0.5 text-xs rounded-full bg-blue-100 text-blue-700">
                         Pagos completados
@@ -5775,6 +5774,8 @@ if (garantiasParaGuardar.length > 0) {
             Error: {error}
           </p>
         )}
+
+        {!loading && !error && <SaldoPrestamo saldo={selectedPrestamo.saldoActual} />}
 
         {!loading &&
           !error &&
