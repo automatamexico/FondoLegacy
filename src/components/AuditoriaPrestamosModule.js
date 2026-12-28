@@ -1,3 +1,4 @@
+import {CompensacionesHistorial} from './CompensacionAhorroModal';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 import React, { useState } from 'react';
 
@@ -9,6 +10,7 @@ const SUPABASE_ANON_KEY =
 
 
 const AuditoriaPrestamosModule = () => {
+  const [verComp,setVerComp]=useState(false);
 
   // ======================================================
   // ==================== USUARIO ==========================
@@ -1023,6 +1025,7 @@ const confirmarRestaurarPrestamo = async () => {
     <div className="p-4 md:p-6 space-y-6">
 
 
+      {verComp&&<CompensacionesHistorial alCerrar={()=>setVerComp(false)}/>}
       {/* ENCABEZADO */}
 
       <div>
@@ -1035,13 +1038,14 @@ const confirmarRestaurarPrestamo = async () => {
 
         <p className="text-sm text-slate-500 mt-1">
 
-          Historial de modificaciones, cancelaciones y restauraciones de préstamos.
+          Historial de modificaciones, cancelaciones, restauraciones y compensaciones de préstamos.
 
         </p>
 
       </div>
 
 
+      <button type="button" className="px-4 py-3 rounded-xl bg-emerald-600 text-white font-semibold" onClick={()=>setVerComp(true)}>Compensaciones de ahorro</button>
      {/* BUSCADOR */}
 
 <div className="bg-white border border-slate-200 rounded-2xl p-4 md:p-6">
