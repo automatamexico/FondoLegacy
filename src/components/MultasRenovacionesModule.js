@@ -1,6 +1,7 @@
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/MultasRenovacionesModule.js
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
+import TarjetaMoras from './MorasLegacy';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
@@ -222,6 +223,7 @@ function HistorialCobros({tipo,filas,error,warning,loading,cerrar}) {
 
 const MultasRenovacionesModule=()=>{
   const [datos,setDatos]=useState(ESTADO_INICIAL);
+  const [actualizacionMoras,setActualizacionMoras]=useState(0);
   const [loading,setLoading]=useState(true);
   const solicitud=useRef(null);
   const [historial,setHistorial]=useState(null);
@@ -295,7 +297,7 @@ const MultasRenovacionesModule=()=>{
     <div className="p-6 space-y-6">
       <div className="flex flex-wrap gap-3 items-center justify-between">
         <div><h2 className="text-2xl font-bold text-slate-900 mb-2">Multas y Renovaciones</h2><p className="text-slate-600">Control de afiliaciones, multas y renovaciones</p></div>
-        <button type="button" onClick={cargar} disabled={loading || guardando} className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-sm disabled:opacity-50">{loading?'Actualizando...':'Actualizar'}</button>
+        <button type="button" onClick={()=>{cargar();setActualizacionMoras(n=>n+1);}} disabled={loading || guardando} className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-sm disabled:opacity-50">{loading?'Actualizando...':'Actualizar'}</button>
       </div>
       {error && <div role="alert" className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-800">{error} Pulsa Actualizar para volver a consultar. Los importes no disponibles se muestran con un guion.</div>}
       {aviso && <div role="status" className="bg-emerald-50 text-emerald-800 rounded-xl px-4 py-3">{aviso}</div>}
@@ -321,12 +323,7 @@ const MultasRenovacionesModule=()=>{
           </div>
           <div className="flex justify-end mt-3"><button type="button" onClick={()=>setHistorial('multas')} className="text-sm font-medium text-rose-700 hover:underline">Ver multas pagadas →</button></div>
         </div>
-        <div className="bg-white rounded-2xl border border-slate-200 p-6">
-          <div className="flex items-center space-x-3 mb-2">
-            <div className="w-10 h-10 bg-purple-100 rounded-xl flex items-center justify-center shrink-0"><span className="text-purple-600">⏰</span></div>
-            <div><h3 className="font-semibold text-slate-900">Acumulado de moras</h3><p className="text-2xl font-bold text-purple-600">{fmtMoney(0)}</p><p className="text-xs text-slate-500">Cálculo aún no habilitado</p></div>
-          </div>
-        </div>
+        <TarjetaMoras actualizacion={actualizacionMoras}/>
       </div>
       {historial && <HistorialCobros key={historial} tipo={historial} filas={historial==='afiliaciones'?afiliaciones:multas} error={datos.errores[historial]} warning={datos.errores.socios?'No se pudieron consultar los nombres; los identificadores e importes se conservan.':''} loading={loading} cerrar={()=>setHistorial(null)}/>}
       {showRenovacionesModal && (
