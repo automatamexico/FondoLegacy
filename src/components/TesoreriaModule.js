@@ -419,7 +419,7 @@ const aCentavosReporte=v=>Math.round(Number(v)*100);
 const colReporte=n=>{let s='';for(;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s;};
 const fechaLocalReporte=fecha=>{const partes=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(fecha);const valor=tipo=>partes.find(p=>p.type===tipo)?.value;return valor('year')+'-'+valor('month')+'-'+valor('day');};
 const fechaExcelReporte=v=>{const [y,m,d]=String(v||'').slice(0,10).split('-').map(Number);return y&&m&&d?new Date(Date.UTC(y,m-1,d)):null;};
-const estadoReporte=r=>r.anulada?'Anulado':r.tipo==='anulacion'?'Reversión':'Registrado';
+const estadoReporte=r=>r.anulada?'Anulado':['anulacion','reversion_mora'].includes(r.tipo)?'Reversión':'Registrado';
 const titulosReporte=['Fecha','Folio','Bolsa','Movimiento','Concepto','Beneficiario / destino','Forma de pago','Referencia bancaria','Entrada','Salida','Saldo histórico','Capital recuperado','Rendimiento recibido','Responsable','Fecha / hora de registro','Estado','Comprobante'];
 
 function construirReporteTesoreria(rows,filtros,ahora=new Date()) {
@@ -616,6 +616,7 @@ function generarPdfTesoreria(jsPDF,autoTable,reporte) {
     else{let fs=15;doc.setFont('helvetica','bold');doc.setFontSize(fs);while(doc.getTextWidth(moneda(v))>kw-6&&fs>8){fs-=0.5;doc.setFontSize(fs);}texto(moneda(v),x+3,y+12.7,fs,c,true);}
   });
   y+=20;
+  const altoFilaGrafica=Math.max(reporte.bolsas.length,reporte.tipos.length)>8?4.9:6.1;
   function grafica(grupo,x,top,aw,heading) {
     titulo(heading,x,top,aw);
     const lab=44,series=(aw-lab)/2,barW=series*0.38,amountW=series-barW-2.5;
@@ -624,8 +625,8 @@ function generarPdfTesoreria(jsPDF,autoTable,reporte) {
     texto('Salidas',x+lab+series*1.5,top+10,7.5,p.salida,true,{align:'center'});
     const max=Math.max(0.01,...grupo.flatMap(g=>[g.entrada,g.salida]));
     grupo.forEach((g,i)=>{
-      const yy=top+12+i*6.1,bg=i%2===0?p.suave:p.blanco;
-      caja(x,yy,aw,6.1,bg);
+      const yy=top+12+i*altoFilaGrafica,bg=i%2===0?p.suave:p.blanco;
+      caja(x,yy,aw,altoFilaGrafica,bg);
       let fs=8;doc.setFont('helvetica','normal');doc.setFontSize(fs);while(doc.getTextWidth(g.nombre)>lab-2&&fs>6.5){fs-=0.25;doc.setFontSize(fs);}
       texto(g.nombre,x+1,yy+4,fs,p.texto);
       [[g.entrada,p.verde],[g.salida,p.salida]].forEach(([v,c],j)=>{
@@ -638,7 +639,7 @@ function generarPdfTesoreria(jsPDF,autoTable,reporte) {
   }
   const gw=(ancho-4)/2;
   grafica(reporte.bolsas,m,y,gw,'MOVIMIENTOS POR BOLSA');grafica(reporte.tipos,m+gw+4,y,gw,'MOVIMIENTOS POR TIPO');
-  y+=12+Math.max(reporte.bolsas.length,reporte.tipos.length)*6.1+4;
+  y+=12+Math.max(reporte.bolsas.length,reporte.tipos.length)*altoFilaGrafica+4;
   titulo('ÚLTIMO SALDO HISTÓRICO POR BOLSA',m,y,ancho);
   autoTable(doc,{startY:y+6,margin:{left:m,right:m,bottom:14},head:[['Bolsa','Último saldo','Fecha','Folio del movimiento']],
     body:reporte.bolsas.map(b=>[b.nombre,b.ultimo?moneda(b.ultimo.saldo):'—',b.ultimo?.fecha||'—',b.ultimo?.folio||'—']),
