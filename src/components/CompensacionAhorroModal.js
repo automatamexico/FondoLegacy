@@ -1,3 +1,4 @@
+import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import React, {useState,useEffect,useRef,useLayoutEffect} from 'react';
 import {supabase} from '../supabaseClient';
 import jsPDF from 'jspdf';
@@ -152,7 +153,7 @@ function crearPdfCompensacion(plan,socio){
  const titulo=esCapital?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro';
  const nombre=plan.socio_nombre||[socio?.nombre,socio?.apellido_paterno,socio?.apellido_materno].filter(Boolean).join(' ')||'Nombre no disponible';
  const fechaPlan=date(plan.fecha);
- doc.setProperties({title:'Propuesta de compensación - Préstamo #'+plan.id_prestamo,author:'Fondo Legacy',subject:'Simulación previa a la autorización'});
+ doc.setProperties({title:'Propuesta de compensación - Préstamo #'+numeroPrestamoVisible(plan),author:'Fondo Legacy',subject:'Simulación previa a la autorización'});
  doc.setFont('helvetica','bold');doc.setFontSize(12);doc.setTextColor(oscuro);
  const nombreLineas=doc.splitTextToSize('Socio #'+plan.id_socio+' - '+nombre,ancho);
  doc.text(nombreLineas,margen,148);
@@ -181,7 +182,7 @@ function crearPdfCompensacion(plan,socio){
  // Reservar espacio suficiente para el título y las primeras filas.
  if(y>h-145){doc.addPage();y=157;}
  doc.setFont('helvetica','bold');doc.setFontSize(12);doc.setTextColor(oscuro);
- doc.text(titulo+' #'+plan.id_prestamo,margen,y);
+ doc.text(titulo+' #'+numeroPrestamoVisible(plan),margen,y);
  doc.autoTable({...baseTabla,startY:y+8,
   didParseCell:alinearEncabezados(2),
   head:[esCapital?['Cuota','Fecha','Cuota anterior','Capital de cuota','Interés de cuota','Cuota nueva']:['Cuota','Fecha','Pendiente antes','Capital aplicado','Interés aplicado','Pendiente después']],
@@ -211,7 +212,7 @@ function crearPdfCompensacion(plan,socio){
   doc.text('PROPUESTA ORIGINAL - NO ES COMPROBANTE DE PAGO',margen,113);
   doc.text('Folio: '+(plan.folio_compensacion||'Sin folio reservado'),margen,128);
   doc.setFont('helvetica','normal');doc.setTextColor(oscuro);
-  doc.text('Préstamo #'+plan.id_prestamo+' | '+fechaPlan,w-margen,113,{align:'right'});
+  doc.text('Préstamo #'+numeroPrestamoVisible(plan)+' | '+fechaPlan,w-margen,113,{align:'right'});
   doc.setDrawColor(dorado);doc.line(margen,h-47,w-margen,h-47);
   doc.setFontSize(8);doc.setTextColor(oscuro);
   doc.text('Propuesta sujeta a validación y autorización. No hay entrega ni entrada de efectivo.',margen,h-34);
@@ -223,7 +224,7 @@ function crearPdfCompensacion(plan,socio){
 function abrirPdfCompensacion(plan,socio){
  // Ninguna llamada al servidor. Si el navegador bloquea la pestaña, descargar.
  const doc=crearPdfCompensacion(plan,socio);
- const archivo='propuesta_'+(plan.folio_compensacion||('prestamo_'+plan.id_prestamo))+'.pdf';
+ const archivo='propuesta_'+(plan.folio_compensacion||('socio_'+plan.id_socio+'_prestamo_'+numeroPrestamoVisible(plan)))+'.pdf';
  const ventana=window.open('','_blank');
  if(!ventana){doc.save(archivo);return;}
  let url;
@@ -289,7 +290,7 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
    const r=await rpc('legacy_comp_reservar',{p_id:intento.current.id,p_anterior:reserva.current,...datos});
    if(!r?.firma||!r?.id_reserva||!r?.folio_compensacion)throw new Error('No se pudo confirmar el folio. Reintenta la previsualización.');
    reserva.current=r.id_reserva;intento.current=null;req.current=null;
-   setPin('');setConsent(false);setPlan(r);
+   setPin('');setConsent(false);setPlan({...r,numero_prestamo_socio:p.numero_prestamo_socio});
   }catch(e){setError(e.message);}finally{ocupar.current=false;setBusy(false);}
  };
  const registrar=async()=>{
@@ -346,10 +347,10 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
      {[['Ahorro disponible del socio',info.cifras.ahorro],['Máximo aplicable a este préstamo',max]].map(([k,v])=><div key={k} className="bg-slate-50 border rounded-xl p-3"><p className="text-xs text-slate-600">{k}</p><p className="text-lg font-bold tabular-nums">{money(v)}</p></div>)}
     </div>
     <label className="block text-sm font-medium">Selecciona el préstamo a pagar<select className={campo+' mt-1'} value={loan} disabled={congelado} onChange={e=>cambiar(setLoan,e.target.value)}>
-     {info.prestamos.map(z=><option key={z.id_prestamo} value={z.id_prestamo}>Préstamo #{z.id_prestamo} · Original {money(z.monto_solicitado)} · Resta por pagar {money(z.deuda)}</option>)}
+     {info.prestamos.map(z=><option key={z.id_prestamo} value={z.id_prestamo}>Préstamo #{numeroPrestamoVisible(z)} · Original {money(z.monto_solicitado)} · Resta por pagar {money(z.deuda)}</option>)}
     </select></label>
     <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3">
-     <h3 className="font-semibold text-slate-900 mb-2">Préstamo #{p.id_prestamo} seleccionado</h3>
+     <h3 className="font-semibold text-slate-900 mb-2">Préstamo #{numeroPrestamoVisible(p)} seleccionado</h3>
      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
       {[['Monto original del préstamo',p.monto_solicitado],['Capital pendiente (sin intereses)',p.saldo_capital],['Total por pagar (con intereses)',p.deuda]].map(([k,v])=><div key={k} className="min-w-0"><p className="text-xs text-slate-600">{k}</p><p className="font-bold tabular-nums text-slate-900">{money(v)}</p></div>)}
      </div>
@@ -358,7 +359,7 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
      {[['cuotas','Pago de cuotas con ahorro','De la más antigua a la más reciente, interés de cada cuota primero.'],['capital','Abono directo a capital','Conserva fechas y plazo; reduce las cuotas futuras. No paga vencidos.']].map(([v,t,d])=><button key={v} type="button" disabled={congelado} onClick={()=>cambiar(setModo,v)} className={'text-left rounded-xl border p-3 '+(modo===v?'border-emerald-600 bg-emerald-50':'border-slate-200')}><p className="font-semibold">{t}</p><p className="text-xs text-slate-600 mt-1">{d}</p></button>)}
     </div>
-    {modo==='capital'&&<p className="text-sm bg-blue-50 text-blue-800 p-3 rounded-xl">Solo se abona al capital del préstamo #{p.id_prestamo}. Se conservan las cuotas vencidas o exigibles hoy (capital reservado: {money(p.capital_exigible)}).</p>}
+    {modo==='capital'&&<p className="text-sm bg-blue-50 text-blue-800 p-3 rounded-xl">Solo se abona al capital del préstamo #{numeroPrestamoVisible(p)}. Se conservan las cuotas vencidas o exigibles hoy (capital reservado: {money(p.capital_exigible)}).</p>}
     <div className="flex items-end gap-2"><div className="flex-1"><label className="block text-sm mb-1 font-medium">Monto a aplicar</label><CampoMontoRetiro name="comp-monto" valor={monto} onChange={v=>cambiar(setMonto,v)} disabled={congelado}/></div>
     <button type="button" disabled={congelado||max<=0} onClick={()=>cambiar(setMonto,max.toFixed(2))} className="px-3 py-3 border rounded-xl text-sm">Aplicar máximo</button></div>
     {modo==='cuotas'&&<div><h3 className="font-semibold text-sm mb-2">Distribuir solo el interés cobrado</h3><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -368,7 +369,7 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
    </>}
    {plan&&!resultado&&<>
     <div className="border border-emerald-200 bg-emerald-50 rounded-xl p-3 space-y-3">
-     <h3 className="font-bold">Resultado antes de autorizar · Préstamo #{plan.id_prestamo}</h3>
+     <h3 className="font-bold">Resultado antes de autorizar · Préstamo #{numeroPrestamoVisible(plan)}</h3>
      <p className="text-sm font-medium text-emerald-900">Folio: {plan.folio_compensacion} · Pendiente</p>
      <div className="overflow-x-auto">
       <table className="w-full text-sm text-left">
@@ -384,7 +385,7 @@ export default function CompensacionAhorroModal({socio,prestamoInicial,montoInic
      {modo==='capital'&&<p className="text-xs text-emerald-900">Importes de las cuotas futuras recalculados sobre el saldo insoluto. El abono no paga intereses ni modifica las fechas programadas.</p>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">
-     <h3 className="text-sm font-semibold">{modo==='capital'?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro'} #{plan.id_prestamo}</h3>
+     <h3 className="text-sm font-semibold">{modo==='capital'?'Nueva corrida del préstamo':'Cuotas a pagar con ahorro'} #{numeroPrestamoVisible(plan)}</h3>
      <button type="button" disabled={congelado} onClick={()=>{try{abrirPdfCompensacion(plan,socio);}catch(e){setError(e.message||'No se pudo generar el PDF.');}}} className="px-3 py-2 rounded-lg border border-emerald-200 text-emerald-700 bg-white hover:bg-emerald-50 text-sm font-semibold disabled:opacity-40">Previsualizar en PDF</button>
     </div>
     <div className="overflow-x-auto max-h-56 overflow-y-auto border rounded-xl">
@@ -417,7 +418,7 @@ export function CompensacionesHistorial({socioId=null,alCerrar}){
   p_socio:socioId,p_offset:page*20,p_limite:20,p_busqueda:filtros.busqueda,p_modalidad:filtros.modalidad||null,
   p_estado:filtros.estado||null,p_desde:filtros.desde||null,p_hasta:filtros.hasta||null
  },c.signal).then(r=>{if(!c.signal.aborted)setRes(r);}).catch(e=>{if(!c.signal.aborted){setErr(e.message);setRes(null);}}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();},[page,socioId,filtros,revision]);
- const ver=async r=>{try{setAccion(true);setErr('');const d=await rpc('legacy_comp_folio_detalle',{p_id:r.id});setDetail({r:d.resumen,d:d.propuesta,original:d.propuesta_original});}catch(e){setErr(e.message);}finally{setAccion(false);}};
+ const ver=async r=>{try{setAccion(true);setErr('');const d=await rpc('legacy_comp_folio_detalle',{p_id:r.id});setDetail({r:{...d.resumen,numero_prestamo_socio:r.numero_prestamo_socio},d:d.propuesta,original:d.propuesta_original});}catch(e){setErr(e.message);}finally{setAccion(false);}};
  const cancelar=async r=>{
   const motivo=window.prompt('Motivo para cancelar la propuesta '+r.folio_compensacion+' (no se modifica ningún saldo):','Propuesta no autorizada');
   if(motivo===null)return;
@@ -427,7 +428,7 @@ export function CompensacionesHistorial({socioId=null,alCerrar}){
    if(x.estado==='aplicado')setErr('El folio ya fue aplicado. No se realizó ninguna cancelación.');
   }catch(e){setErr(e.message);}finally{setAccion(false);}
  };
- const imprimir=()=>{try{abrirPdfCompensacion(detail.original||detail.d,{nombre:detail.r.socio_nombre});}catch(e){setErr(e.message||'No se pudo generar el PDF.');}};
+ const imprimir=()=>{try{abrirPdfCompensacion({...(detail.original||detail.d),numero_prestamo_socio:detail.r.numero_prestamo_socio},{nombre:detail.r.socio_nombre});}catch(e){setErr(e.message||'No se pudo generar el PDF.');}};
  const estados={pendiente:['Pendiente','bg-amber-50 text-amber-800'],aplicado:['Aplicado','bg-emerald-50 text-emerald-800'],cancelado:['Cancelado','bg-red-50 text-red-800']};
  const etiquetaEstado=e=>estados[e]?.[0]||e;
  const horaLocal=v=>v?new Intl.DateTimeFormat('es-MX',{timeZone:'America/Mexico_City',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(v)):'—';
@@ -438,7 +439,7 @@ export function CompensacionesHistorial({socioId=null,alCerrar}){
   <div className="flex items-center justify-between gap-2"><h2 className="text-xl font-bold">Compensaciones de ahorro</h2><button type="button" onClick={alCerrar} className="px-3 py-2 bg-slate-100 rounded-lg">Cerrar</button></div>
   <form className="border rounded-xl p-3 space-y-3" onSubmit={e=>{e.preventDefault();buscar();}}>
    <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-2">
-    <label className="text-xs font-medium">Buscar folio, socio o préstamo<input maxLength={200} className={campo+' mt-1'} placeholder="Folio, nombre o ID" value={draft.busqueda} onChange={e=>actualizarFiltro('busqueda',e.target.value)}/></label>
+    <label className="text-xs font-medium">Buscar folio, socio o préstamo<input maxLength={200} className={campo+' mt-1'} placeholder="Folio, socio, no. préstamo o ID" value={draft.busqueda} onChange={e=>actualizarFiltro('busqueda',e.target.value)}/></label>
     <label className="text-xs font-medium">Modalidad<select className={campo+' mt-1'} value={draft.modalidad} onChange={e=>actualizarFiltro('modalidad',e.target.value)}><option value="">Todas</option><option value="capital">Abono directo a capital</option><option value="cuotas">Pago de cuotas con ahorro</option></select></label>
     <label className="text-xs font-medium">Estatus<select className={campo+' mt-1'} value={draft.estado} onChange={e=>actualizarFiltro('estado',e.target.value)}><option value="">Todos</option>{Object.entries(estados).map(([k,[v]])=><option key={k} value={k}>{v}</option>)}</select></label>
     <label className="text-xs font-medium">Desde<input type="date" className={campo+' mt-1'} value={draft.desde} onChange={e=>actualizarFiltro('desde',e.target.value)}/></label>
@@ -449,12 +450,12 @@ export function CompensacionesHistorial({socioId=null,alCerrar}){
   {err&&<p className="text-red-700 bg-red-50 p-3 rounded-xl" role="alert">{err}</p>}
   {loading?<p>Cargando…</p>:!res?.filas?.length?<p>No hay compensaciones con estos filtros.</p>:<>
    <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="bg-slate-100"><tr>{['Fecha / folio','Socio / préstamo','Modalidad','Monto','Responsable','Estatus','Detalle'].map(x=><th key={x} className="p-3 whitespace-nowrap">{x}</th>)}</tr></thead><tbody>
-   {res.filas.map(r=><tr key={r.id} className="border-b"><td className="p-3 whitespace-nowrap">{date(r.fecha)} · {horaLocal(r.registrado_en)}<p className="text-xs font-medium text-slate-700">{r.folio_compensacion}</p></td><td className="p-3">{r.socio_nombre}<p className="text-xs">Socio #{r.id_socio} · Préstamo #{r.id_prestamo}</p></td><td className="p-3">{r.modalidad==='capital'?'Abono a capital':'Pago de cuotas'}</td><td className="p-3 font-semibold tabular-nums">{money(r.monto)}</td><td className="p-3">{r.actor_nombre} · Admin #{r.actor_usuario}</td><td className="p-3">{badgeEstado(r.estado)}</td><td className="p-3"><button type="button" disabled={accion} onClick={()=>ver(r)} className="text-indigo-700 underline whitespace-nowrap">Ver detalle</button></td></tr>)}
+   {res.filas.map(r=><tr key={r.id} className="border-b"><td className="p-3 whitespace-nowrap">{date(r.fecha)} · {horaLocal(r.registrado_en)}<p className="text-xs font-medium text-slate-700">{r.folio_compensacion}</p></td><td className="p-3">{r.socio_nombre}<p className="text-xs">Socio #{r.id_socio} · Préstamo #{numeroPrestamoVisible(r)} <span className="text-slate-500">(ID interno {r.id_prestamo})</span></p></td><td className="p-3">{r.modalidad==='capital'?'Abono a capital':'Pago de cuotas'}</td><td className="p-3 font-semibold tabular-nums">{money(r.monto)}</td><td className="p-3">{r.actor_nombre} · Admin #{r.actor_usuario}</td><td className="p-3">{badgeEstado(r.estado)}</td><td className="p-3"><button type="button" disabled={accion} onClick={()=>ver(r)} className="text-indigo-700 underline whitespace-nowrap">Ver detalle</button></td></tr>)}
    </tbody></table></div>
    <div className="flex justify-between items-center text-sm"><span>{res.total} registros · Página {page+1} de {Math.max(1,Math.ceil(res.total/20))}</span><div className="flex gap-2"><button type="button" disabled={page===0||accion} onClick={()=>{setDetail(null);setPage(p=>p-1);}} className="border px-3 py-2 rounded-lg disabled:opacity-40">Anterior</button><button type="button" disabled={(page+1)*20>=res.total||accion} onClick={()=>{setDetail(null);setPage(p=>p+1);}} className="border px-3 py-2 rounded-lg disabled:opacity-40">Siguiente</button></div></div>
   </>}
   {detail&&<div className="rounded-xl border bg-slate-50 p-4 space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Detalle {detail.r.folio_compensacion} {badgeEstado(detail.r.estado)}</h3><div className="flex flex-wrap gap-2"><button type="button" onClick={imprimir} className="px-3 py-2 rounded-lg border border-emerald-200 bg-white text-emerald-700 text-sm font-semibold">PDF de propuesta original</button>{detail.r.estado==='pendiente'&&<button type="button" disabled={accion} onClick={()=>cancelar(detail.r)} className="px-3 py-2 rounded-lg border border-red-200 text-red-700 bg-white text-sm">Cancelar propuesta</button>}<button type="button" className="underline" onClick={()=>setDetail(null)}>Ocultar</button></div></div>
-   <p className="text-sm">{detail.r.socio_nombre} · Socio #{detail.r.id_socio} · Préstamo #{detail.r.id_prestamo} · {date(detail.r.fecha)} {horaLocal(detail.r.registrado_en)}{detail.r.cerrado_en?' · Cerrado: '+fechaHoraLocal(detail.r.cerrado_en):''}</p>
+   <p className="text-sm">{detail.r.socio_nombre} · Socio #{detail.r.id_socio} · Préstamo #{numeroPrestamoVisible(detail.r)} · ID interno {detail.r.id_prestamo} · {date(detail.r.fecha)} {horaLocal(detail.r.registrado_en)}{detail.r.cerrado_en?' · Cerrado: '+fechaHoraLocal(detail.r.cerrado_en):''}</p>
    {detail.r.estado==='aplicado'?<p className="text-sm">Motivo: {detail.r.motivo||'—'} · Referencia documental: {detail.r.autorizacion_socio||'Sin referencia adicional'}{detail.r.confirmacion_socio===true?' · Autorización confirmada por el administrador':''}</p>:<p className="text-sm font-medium text-slate-700">Propuesta sin aplicación financiera. Los valores siguientes son los de la simulación original.</p>}
    {detail.r.estado==='cancelado'&&<p className="text-sm text-red-800">Canceló: {detail.r.cancelado_nombre} · Motivo: {detail.r.motivo_cancelacion}</p>}
    {detail.d.conciliacion_financiera&&<div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-bold">Conciliación auditada · {detail.d.conciliacion_financiera}</p><p>Se muestra el desglose corregido. El monto descontado del ahorro y el folio original no cambiaron. El PDF original conserva los valores de la propuesta antes de la conciliación.</p></div>}
