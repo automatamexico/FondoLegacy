@@ -2426,6 +2426,8 @@ const subirDocumentoPrestamo = async ({
 };
   
   const resetNuevoPrestamo = () => {
+    setShowConfirmPrestamoModal(false);
+    setTasaConfirmada(null);
     cargaPrestamoAnteriorRef.current += 1;
     setCargandoDatosPrevios(false);
     setPrestamoBaseAnterior(null);
@@ -3477,7 +3479,9 @@ if (Object.keys(erroresArchivos).length > 0) {
 // ============== CONFIRMACIÓN FINAL =====================
 // ======================================================
 
-if (!confirmado) {
+// Solo el botón de confirmación explícita puede autorizar el alta.
+// React entrega un evento al onClick; un objeto no equivale a true.
+if (confirmado !== true) {
   setTasaConfirmada(puntosTasaCapturada);
   setShowConfirmPrestamoModal(true);
   return;
@@ -8766,7 +8770,7 @@ const fechaShow =
                 </button>
                 <button
                   className="px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60"
-                  onClick={handleCreatePrestamo}
+                  onClick={() => handleCreatePrestamo(false)}
                   disabled={submitting || cargandoDatosPrevios}
                 >
                   {submitting ? 'Guardando…' : 'Guardar'}
@@ -8820,9 +8824,10 @@ const fechaShow =
 
         <button
           type="button"
-          onClick={() =>
-            setShowConfirmPrestamoModal(false)
-          }
+          onClick={() => {
+            setShowConfirmPrestamoModal(false);
+            setTasaConfirmada(null);
+          }}
           disabled={submitting}
           className="
             w-full
