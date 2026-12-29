@@ -1,675 +1,363 @@
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/MultasRenovacionesModule.js
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
 
-// Utilidades
-function fmtMoney(n) {
-  return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(n || 0));
-}
-function ymd(d) {
-  if (!d) return '';
-  const Y = d.getFullYear();
-  const M = String(d.getMonth()+1).padStart(2,'0');
-  const D = String(d.getDate()).padStart(2,'0');
-  return `${Y}-${M}-${D}`;
-}
-function addYears(date, n) {
-  const d = new Date(date);
-  d.setFullYear(d.getFullYear() + n);
-  return d;
-}
-function subDays(date, n) {
-  const d = new Date(date);
-  d.setDate(d.getDate() - n);
-  return d;
-}
-function fmtLongDate(s) {
-  if (!s) return '';
-  const d = new Date(s);
-  return d.toLocaleDateString('es-MX', { year: 'numeric', month: 'long', day: '2-digit' });
-}
-
-const MultasRenovacionesModule = () => {
-  // ---- Tarjetas
-  const [proximasRenovaciones, setProximasRenovaciones] = useState([]); // listado que se abre en modal
-  const [acumAfiliaciones, setAcumAfiliaciones] = useState(0);          // suma de pago_afiliaciones.monto_afiliacion_papeleria
-  const [acumMultasHoja, setAcumMultasHoja] = useState(0);              // NUEVO: suma de pago_multas.monto_multa_hoja
-  const [acumMoras, setAcumMoras] = useState(0);                        // placeholder si ya lo usas en otro lado
-const [afiliacionesPagadas, setAfiliacionesPagadas] = useState([]);
-const [showAfiliacionesPagadas, setShowAfiliacionesPagadas] = useState(false);
-  const [busquedaAfiliacion, setBusquedaAfiliacion] = useState('');
-  
-  // ---- Modal de “Próximas Renovaciones”
-  const [showRenovacionesModal, setShowRenovacionesModal] = useState(false);
-  const [renovSel, setRenovSel] = useState(null); // socio seleccionado para renovar
-  const [showRenovarModal, setShowRenovarModal] = useState(false);
-  const [montoAfiliacion, setMontoAfiliacion] = useState('');
-  const [errorRenovacion, setErrorRenovacion] = useState('');
-
-  // Carga de tarjetas (sin tocar tu lógica previa, solo asegurando los 3 cálculos)
-  useEffect(() => {
-    (async () => {
-      try {
-        // 1) Próximas renovaciones (basado en socios.miembro_desde, mostrar 30 días antes del aniversario del siguiente año, y excluir si ya está pagada en pago_afiliaciones)
-        const rSoc = await fetch(`${SUPABASE_URL}/rest/v1/socios?select=id_socio,nombre,apellido_paterno,apellido_materno,miembro_desde,estatus`, {
-          headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
-        });
-        const socios = await rSoc.json();
-
-    const rAf = await fetch(
-  `${SUPABASE_URL}/rest/v1/pago_afiliaciones?select=id_socio,fecha_hora,estatus,monto_afiliacion_papeleria`,
-  {
-          headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
-        });
-        const pagosAf = await rAf.json();
-        const pagosCompletados = (pagosAf || [])
-  .filter(
-    (p) =>
-      String(p.estatus || '').toUpperCase() ===
-      'AFILIACION PAGADA'
-  )
-  .map((p) => {
-    const socio = (socios || []).find(
-      (s) => String(s.id_socio) === String(p.id_socio)
-    );
-
-    return {
-      ...p,
-      nombreCompleto: socio
-        ? `${socio.nombre || ''} ${socio.apellido_paterno || ''} ${
-            socio.apellido_materno || ''
-          }`
-            .replace(/\s+/g, ' ')
-            .trim()
-        : 'Socio no localizado'
-    };
-  })
-  .sort(
-    (a, b) =>
-      new Date(b.fecha_hora || 0) -
-      new Date(a.fecha_hora || 0)
-  );
-
-setAfiliacionesPagadas(pagosCompletados);
-
-        const hoy = new Date();
-
-        const pendientes = (socios || [])
-          .filter(s => s.estatus !== false && s.miembro_desde) // activos y con fecha
-          .map(s => {
-            const base = new Date(s.miembro_desde);            // fecha de inicio
-            // siguiente aniversario (un año después del último aniversario que haya pasado o esté por venir)
-            let nextAnniv = addYears(base, hoy.getFullYear() - base.getFullYear());
-            if (nextAnniv < hoy) nextAnniv = addYears(nextAnniv, 1);
-            // fecha en la que aparece (30 días antes)
-            const apareceDesde = subDays(nextAnniv, 30);
-
-            // ¿ya hay afiliación pagada este ciclo? Consideramos pagado si existe un registro con estatus 'AFILIACION PAGADA'
-            const pagoHecho = (pagosAf || []).some(p => p.id_socio === s.id_socio && String(p.estatus || '').toUpperCase() === 'AFILIACION PAGADA');
-
-            return {
-              ...s,
-              nextAnniv,
-              apareceDesde,
-              pagoHecho
-            };
-          })
-          .filter(row => hoy >= row.apareceDesde && !row.pagoHecho) // visibles y sin pago
-          .sort((a,b) => a.nextAnniv - b.nextAnniv);
-
-        setProximasRenovaciones(pendientes);
-
-        // 2) Acumulado de Afiliaciones (suma monto_afiliacion_papeleria)
-        try {
-          const rSumAf = await fetch(`${SUPABASE_URL}/rest/v1/pago_afiliaciones?select=monto_afiliacion_papeleria`, {
-            headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
-          });
-          const dataAf = await rSumAf.json();
-          const totalAf = (dataAf || []).reduce((acc, it) => acc + Number(it.monto_afiliacion_papeleria || 0), 0);
-          setAcumAfiliaciones(totalAf);
-        } catch {
-          setAcumAfiliaciones(0);
-        }
-
-        // 3) NUEVO: Acumulado de Multas por Hoja (suma pago_multas.monto_multa_hoja)
-        try {
-          const rMultas = await fetch(`${SUPABASE_URL}/rest/v1/pago_multas?select=monto_multa_hoja`, {
-            headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
-          });
-          const dataMultas = await rMultas.json();
-          const totalMultas = (dataMultas || []).reduce((acc, it) => acc + Number(it.monto_multa_hoja || 0), 0);
-          setAcumMultasHoja(totalMultas);
-        } catch {
-          setAcumMultasHoja(0);
-        }
-
-        // 4) Acumulado de moras (si ya lo calculas en otro lado puedes reemplazar; aquí lo dejamos como está)
-        // setAcumMoras(0); // no modificado
-      } catch (e) {
-        // manejo silencioso, no cambiamos nada más
-      }
-    })();
-  }, []);
-
-  // Abrir listado de próximas renovaciones (modal) al dar clic en la tarjeta
-  const abrirModalRenovaciones = () => setShowRenovacionesModal(true);
-  const cerrarModalRenovaciones = () => setShowRenovacionesModal(false);
-
-  // Abrir modal para renovar un socio seleccionado
-  const abrirRenovar = (socio) => {
-  setRenovSel(socio);
-  setMontoAfiliacion('');
-  setErrorRenovacion('');
-  setShowRenovarModal(true);
+// Fechas de calendario de CDMX: no reinterpretar una fecha SQL como la víspera.
+const fmtMoney = n => new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n);
+const normalizar = v => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
+const nombreSocio = s => [s?.nombre,s?.apellido_paterno,s?.apellido_materno].filter(Boolean).join(' ').trim() || 'Socio no localizado';
+const fechaDia = valor => {
+  const m=String(valor || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T| )/);
+  if (!m) return null;
+  const d=new Date(Date.UTC(Number(m[1]),Number(m[2])-1,Number(m[3])));
+  return d.toISOString().slice(0,10)===m[1]+'-'+m[2]+'-'+m[3] ? d : null;
 };
- const cerrarRenovar = () => {
-  setShowRenovarModal(false);
-  setRenovSel(null);
-  setMontoAfiliacion('');
-  setErrorRenovacion('');
+const iso = d => d.toISOString().slice(0,10);
+const hoyMexico = (now=new Date()) => {
+  const p=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+  const t=k=>p.find(x=>x.type===k).value;
+  return t('year')+'-'+t('month')+'-'+t('day');
 };
-
-  // Aplicar renovación → inserta en pago_afiliaciones con estatus AFILIACION PAGADA
-  const aplicarRenovacion = async () => {
-  setErrorRenovacion('');
-
-  if (!(Number(montoAfiliacion) > 0) || !renovSel?.id_socio) {
-    setErrorRenovacion('Ingresa un monto válido.');
-    return;
+const moverMeses = (d,meses) => {
+  const r=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+meses,1));
+  r.setUTCDate(Math.min(d.getUTCDate(),new Date(Date.UTC(r.getUTCFullYear(),r.getUTCMonth()+1,0)).getUTCDate()));
+  return r;
+};
+const diasEntre = (a,b) => Math.round((a-b)/86400000);
+const fmtLongDate = v => {
+  const d=v instanceof Date?v:fechaDia(v);
+  return d?d.toLocaleDateString('es-MX',{year:'numeric',month:'long',day:'2-digit',timeZone:'UTC'}):'—';
+};
+const fmtFechaHora = v => {
+  if (!v) return '—';
+  const s=String(v);
+  if (/(Z|[+-]\d{2}(?::?\d{2})?)$/i.test(s) && /[T ]\d{2}:\d{2}/.test(s)) {
+    const d=new Date(s);
+    if (!isNaN(d)) return d.toLocaleString('es-MX',{timeZone:'America/Mexico_City'});
   }
-
-  try {
-    const hoy = new Date();
-
-    const periodoRenovacion =
-      renovSel.nextAnniv instanceof Date
-        ? renovSel.nextAnniv
-        : new Date(renovSel.nextAnniv);
-
-    const periodoYmd = ymd(periodoRenovacion);
-
-    // Validar si ya existe el pago para este mismo periodo
-    const validarPago = await fetch(
-      `${SUPABASE_URL}/rest/v1/pago_afiliaciones` +
-        `?id_socio=eq.${renovSel.id_socio}` +
-        `&periodo_renovacion=eq.${periodoYmd}` +
-        `&estatus=eq.AFILIACION%20PAGADA` +
-        `&select=id_socio,periodo_renovacion` +
-        `&limit=1`,
-      {
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        },
-      }
-    );
-
-    if (!validarPago.ok) {
-      throw new Error('No fue posible validar la afiliación.');
-    }
-
-    const pagoExistente = await validarPago.json();
-
-    if (pagoExistente.length > 0) {
-      const proximaRenovacion = addYears(periodoRenovacion, 1);
-
-      const diasRestantes = Math.max(
-        0,
-        Math.ceil(
-          (proximaRenovacion.getTime() - hoy.getTime()) /
-            (1000 * 60 * 60 * 24)
-        )
-      );
-
-      setErrorRenovacion(
-        `La afiliación del socio sigue vigente. Le quedan ${diasRestantes} días para su próxima renovación.`
-      );
-
-      return;
-    }
-
-    // Solo se permite pagar desde 30 días antes hasta 15 días después
-    const inicioVentana = subDays(periodoRenovacion, 30);
-
-    const finVentana = new Date(periodoRenovacion);
-    finVentana.setDate(finVentana.getDate() + 15);
-    finVentana.setHours(23, 59, 59, 999);
-
-    if (hoy < inicioVentana) {
-      const diasFaltantes = Math.ceil(
-        (inicioVentana.getTime() - hoy.getTime()) /
-          (1000 * 60 * 60 * 24)
-      );
-
-      setErrorRenovacion(
-        `La afiliación aún está vigente. Podrá renovarse dentro de ${diasFaltantes} días.`
-      );
-
-      return;
-    }
-
-    if (hoy > finVentana) {
-      setErrorRenovacion(
-        'El periodo permitido para renovar esta afiliación ya venció. La renovación debía realizarse como máximo 15 días después del aniversario.'
-      );
-
-      return;
-    }
-
-    const fecha_hora =
-      `${ymd(hoy)}T` +
-      `${String(hoy.getHours()).padStart(2, '0')}:` +
-      `${String(hoy.getMinutes()).padStart(2, '0')}:` +
-      `${String(hoy.getSeconds()).padStart(2, '0')}`;
-
-    const body = {
-      id_socio: renovSel.id_socio,
-      monto_afiliacion_papeleria: Number(montoAfiliacion),
-      fecha_hora,
-      periodo_renovacion: periodoYmd,
-      estatus: 'AFILIACION PAGADA',
-    };
-
-    const respuesta = await fetch(
-      `${SUPABASE_URL}/rest/v1/pago_afiliaciones`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          Prefer: 'return=representation',
-        },
-        body: JSON.stringify(body),
-      }
-    );
-
-    if (!respuesta.ok) {
-      const detalle = await respuesta.text();
-
-      if (
-        respuesta.status === 409 ||
-        detalle.includes('uq_pago_afiliacion_socio_periodo')
-      ) {
-        setErrorRenovacion(
-          'La afiliación de este socio ya fue pagada para el periodo actual.'
-        );
-        return;
-      }
-
-      throw new Error('No se pudo registrar la afiliación.');
-    }
-
-    setAcumAfiliaciones(
-      (prev) => prev + Number(montoAfiliacion || 0)
-    );
-
-    setProximasRenovaciones((prev) =>
-      prev.filter(
-        (s) => s.id_socio !== renovSel.id_socio
-      )
-    );
-
-    cerrarRenovar();
-  } catch (e) {
-    setErrorRenovacion(
-      e?.message || 'No se pudo renovar la afiliación.'
-    );
-  }
+  // Los timestamps sin zona ya corresponden a CDMX.
+  const d=fechaDia(s),h=s.match(/[T ](\d{2}:\d{2})(:\d{2})?/);
+  return d?iso(d).split('-').reverse().join('/')+(h?' '+h[1]+(h[2]||''):''):'—';
+};
+const cents = valor => {
+  const n=Number(valor ?? 0);
+  if (!Number.isFinite(n)) throw new Error('Se encontró un importe inválido.');
+  return Math.round(n*100);
 };
 
+const CAMPOS_SOCIOS='id_socio,nombre,apellido_paterno,apellido_materno,miembro_desde,estatus';
+const CAMPOS_AF='id_afiliacion,id_socio,fecha_hora,estatus,monto_afiliacion_papeleria,afiliacion_papeleria,periodo_renovacion';
+const CAMPOS_MULTAS='id_multa,id_socio,fecha_hora,monto_multa_hoja,multa_hoja';
+const headers={apikey:SUPABASE_ANON_KEY};
 
-const afiliacionesFiltradas = useMemo(() => {
-  const texto = busquedaAfiliacion.trim().toLowerCase();
+// Paginar por PK hasta el final, sin depender del máximo de filas de PostgREST.
+async function leerTodo(tabla,pk,campos,signal,filtros={}) {
+  const filas=[];
+  let ultimo=null;
+  for (;;) {
+    const params=new URLSearchParams({...filtros,select:campos,order:pk+'.asc',limit:'500'});
+    if (ultimo!==null) params.set(pk,'gt.'+ultimo);
+    const r=await fetch(SUPABASE_URL+'/rest/v1/'+tabla+'?'+params,{headers,cache:'no-store',signal});
+    if (!r.ok) {
+      let codigo='';
+      try { const e=await r.json(); if (/^[A-Z0-9]+$/.test(e?.code || '')) codigo=' · '+e.code; } catch (_) {}
+      throw new Error('No se pudo consultar '+tabla+' (HTTP '+r.status+codigo+').');
+    }
+    const bloque=await r.json();
+    if (!Array.isArray(bloque)) throw new Error('Respuesta inválida de '+tabla+'.');
+    if (!bloque.length) return filas;
+    const siguiente=bloque[bloque.length-1]?.[pk];
+    if (siguiente==null || String(siguiente)===String(ultimo)) throw new Error('No se pudo completar la consulta de '+tabla+'.');
+    filas.push(...bloque);
+    ultimo=siguiente;
+  }
+}
 
-  if (!texto) return afiliacionesPagadas;
+// Igual que Tesorería Interna: todas las entradas registradas no nulas/no cero.
+// La vigencia de afiliación se verifica aparte para no confundir un monto con una renovación.
+function prepararCobros(filas,socios,campoMonto) {
+  const mapa=new Map((socios || []).map(s=>[String(s.id_socio),s]));
+  return filas.filter(p=>cents(p[campoMonto])!==0)
+    .map(p=>({...p,nombreCompleto:nombreSocio(mapa.get(String(p.id_socio))),importe:cents(p[campoMonto])/100}))
+    .sort((a,b)=>String(b.fecha_hora || '').localeCompare(String(a.fecha_hora || '')) ||
+      Number(b.id_afiliacion ?? b.id_multa)-Number(a.id_afiliacion ?? a.id_multa));
+}
+const totalCobros=filas=>filas.reduce((a,p)=>a+cents(p.importe),0)/100;
+function afiliacionPagada(p) {
+  const e=normalizar(p.estatus);
+  return cents(p.monto_afiliacion_papeleria)>0 && (e==='afiliacion pagada' ||
+    (!p.periodo_renovacion && !e && p.afiliacion_papeleria===true));
+}
+// Misma regla de vigencia que Ahorros y Dashboard: el alta cubre el primer año;
+// cada periodo pagado avanza el aniversario sin bloquear renovaciones futuras.
+function vigencia(socio,pagos,hoyISO) {
+  const alta=fechaDia(socio.miembro_desde),hoy=fechaDia(hoyISO);
+  if (!alta || !hoy || alta>hoy) return null;
+  const primerAnio=alta.getUTCFullYear()+1;
+  const aniversario=anio=>moverMeses(alta,(anio-alta.getUTCFullYear())*12);
+  let ultimoPagado=primerAnio-1;
+  for (const p of pagos) {
+    if (String(p.id_socio)!==String(socio.id_socio) || !afiliacionPagada(p)) continue;
+    const periodo=fechaDia(p.periodo_renovacion);
+    if (periodo) {
+      const anio=[periodo.getUTCFullYear()-1,periodo.getUTCFullYear(),periodo.getUTCFullYear()+1]
+        .find(a=>a>=primerAnio && Math.abs(diasEntre(periodo,aniversario(a)))<=1);
+      if (anio!==undefined) ultimoPagado=Math.max(ultimoPagado,anio);
+    } else if (!p.periodo_renovacion) {
+      const fecha=fechaDia(p.fecha_hora);
+      if (!fecha) continue;
+      const anio=[fecha.getUTCFullYear()-1,fecha.getUTCFullYear(),fecha.getUTCFullYear()+1]
+        .find(a=>a>=primerAnio && fecha>=moverMeses(aniversario(a),-2) && diasEntre(fecha,aniversario(a))<=15);
+      if (anio!==undefined) ultimoPagado=Math.max(ultimoPagado,anio);
+    }
+  }
+  const nextAnniv=aniversario(ultimoPagado+1);
+  return {...socio,nextAnniv,dias:diasEntre(nextAnniv,hoy)};
+}
+function listarRenovaciones(socios,pagos,hoy) {
+  const mapa=new Map();
+  for (const p of pagos) {
+    const id=String(p.id_socio);
+    if (!mapa.has(id)) mapa.set(id,[]);
+    mapa.get(id).push(p);
+  }
+  return socios.filter(s=>s.estatus!==false && normalizar(s.estatus)!=='inactivo')
+    .map(s=>vigencia(s,mapa.get(String(s.id_socio)) || [],hoy))
+    .filter(s=>s && s.dias<=30)
+    .sort((a,b)=>a.nextAnniv-b.nextAnniv);
+}
 
-  return afiliacionesPagadas.filter((pago) => {
-    const id = String(pago.id_socio || '').toLowerCase();
-    const nombre = String(pago.nombreCompleto || '').toLowerCase();
-
-    return id.includes(texto) || nombre.includes(texto);
+const ESTADO_INICIAL={socios:null,afiliaciones:null,multas:null,errores:{}};
+const errorTexto=(r)=>r.reason?.message || 'No se pudo consultar la información.';
+async function consultarDatos(signal) {
+  const r=await Promise.allSettled([
+    leerTodo('socios','id_socio',CAMPOS_SOCIOS,signal),
+    leerTodo('pago_afiliaciones','id_afiliacion',CAMPOS_AF,signal),
+    leerTodo('pago_multas','id_multa',CAMPOS_MULTAS,signal)
+  ]);
+  const resultado={errores:{}};
+  ['socios','afiliaciones','multas'].forEach((k,i)=>{
+    resultado[k]=r[i].status==='fulfilled'?r[i].value:null;
+    if (r[i].status==='rejected') resultado.errores[k]=errorTexto(r[i]);
   });
-}, [afiliacionesPagadas, busquedaAfiliacion]);
+  return resultado;
+}
+
+function HistorialCobros({tipo,filas,error,warning,loading,cerrar}) {
+  const [busqueda,setBusqueda]=useState('');
+  const [pagina,setPagina]=useState(1);
+  const esAf=tipo==='afiliaciones';
+  const titulo=esAf?'Afiliaciones pagadas':'Multas por hoja pagadas';
+  const campoId=esAf?'id_afiliacion':'id_multa';
+  const filtradas=useMemo(()=>{
+    const q=normalizar(busqueda);
+    return (filas || []).filter(p=>!q || [p.id_socio,p[campoId],p.nombreCompleto,p.estatus,p.fecha_hora,p.periodo_renovacion].some(v=>normalizar(v).includes(q)));
+  },[filas,busqueda,campoId]);
+  const paginas=Math.max(1,Math.ceil(filtradas.length/20));
+  const actual=Math.min(pagina,paginas);
+  const visibles=filtradas.slice((actual-1)*20,actual*20);
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold text-slate-900 mb-2">Multas y Renovaciones</h2>
-          <p className="text-slate-600">Control de afiliaciones, multas y renovaciones</p>
-        </div>
-      </div>
-
-      {/* Tarjetas */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-        {/* Próximas Renovaciones (abre modal con listado) */}
-        <button
-          onClick={abrirModalRenovaciones}
-          className="text-left bg-white rounded-2xl border border-slate-200 p-6 hover:shadow transition"
-        >
-          <div className="flex items-center space-x-3 mb-2">
-            <div className="w-10 h-10 bg-blue-100 rounded-xl flex items-center justify-center">
-              <span className="text-blue-600">📆</span>
-            </div>
-            <div>
-              <h3 className="font-semibold text-slate-900">Próximas Renovaciones</h3>
-              <p className="text-2xl font-bold text-blue-600">{proximasRenovaciones.length}</p>
-            </div>
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-5xl shadow-xl max-h-[90vh] overflow-y-auto">
+        <div className="flex items-start justify-between gap-4 p-4 border-b border-slate-200">
+          <div className="flex-1 min-w-0">
+            <h3 className="text-lg font-semibold text-slate-900">{titulo}</h3>
+            {filas && <p className="text-sm text-slate-500 mt-1">Total: {filtradas.length} registros · {fmtMoney(totalCobros(filtradas))}</p>}
+            <input type="search" value={busqueda} onChange={e=>{setBusqueda(e.target.value);setPagina(1);}} placeholder="Buscar por ID, nombre o fecha..." className="w-full mt-3 px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"/>
           </div>
-        <button
-  onClick={(e) => {
-    e.stopPropagation();
-    abrirModalRenovaciones();
-  }}
-  className="mt-2 text-sm font-semibold text-blue-600 hover:text-blue-700 transition-all"
->
-  Ver próximas afiliaciones →
-</button>
-        </button>
-
-       {/* Acumulado de Afiliaciones */}
-<div className="bg-white rounded-2xl border border-slate-200 p-6">
-  <div className="flex items-center space-x-3 mb-2">
-    <div className="w-10 h-10 bg-emerald-100 rounded-xl flex items-center justify-center shrink-0">
-      <span className="text-emerald-600">💳</span>
-    </div>
-
-    <div className="min-w-0">
-      <h3 className="font-semibold text-slate-900">
-        Acumulado de Afiliaciones
-      </h3>
-
-      <p className="text-2xl font-bold text-emerald-600">
-        {fmtMoney(acumAfiliaciones)}
-      </p>
-    </div>
-  </div>
-
-  <div className="flex justify-end mt-3">
-    <button
-      type="button"
-      onClick={() => setShowAfiliacionesPagadas(true)}
-      className="text-xs md:text-sm font-medium text-emerald-700 hover:text-emerald-800 hover:underline"
-    >
-      Ver afiliaciones pagadas →
-    </button>
-  </div>
-</div>
-
-        {/* Acumulado de multas por hoja (NUEVO cálculo mostrado) */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-6">
-          <div className="flex items-center space-x-3 mb-2">
-            <div className="w-10 h-10 bg-rose-100 rounded-xl flex items-center justify-center">
-              <span className="text-rose-600">📄</span>
-            </div>
-            <div>
-              <h3 className="font-semibold text-slate-900">Acumulado de multas por hoja</h3>
-              <p className="text-2xl font-bold text-rose-600">{fmtMoney(acumMultasHoja)}</p>
-            </div>
-          </div>
+          <button type="button" onClick={cerrar} className="shrink-0 px-3 py-2 rounded-lg bg-slate-100 text-slate-700">Cerrar</button>
         </div>
-
-        {/* Acumulado de moras (sin cambios) */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-6">
-          <div className="flex items-center space-x-3 mb-2">
-            <div className="w-10 h-10 bg-purple-100 rounded-xl flex items-center justify-center">
-              <span className="text-purple-600">⏰</span>
-            </div>
-            <div>
-              <h3 className="font-semibold text-slate-900">Acumulado de moras</h3>
-              <p className="text-2xl font-bold text-purple-600">{fmtMoney(acumMoras)}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-{/* MODAL: Afiliaciones pagadas */}
-{showAfiliacionesPagadas && (
-  <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-    <div className="bg-white rounded-2xl w-full max-w-3xl shadow-xl max-h-[88vh] overflow-hidden">
-     <div className="flex items-start justify-between gap-4 p-4 border-b border-slate-200">
-   <div className="flex-1 min-w-0">
-  <h3 className="text-lg font-semibold text-slate-900">
-    Afiliaciones pagadas
-  </h3>
-
-  <p className="text-sm text-slate-500">
-    Total de registros: {afiliacionesFiltradas.length}
-  </p>
-
-  <input
-    type="text"
-    value={busquedaAfiliacion}
-    onChange={(e) => setBusquedaAfiliacion(e.target.value)}
-    placeholder="Buscar por ID o nombre..."
-    className="w-full mt-3 px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
-  />
-</div>
-        <button
-          type="button"
-          onClick={() => setShowAfiliacionesPagadas(false)}
-          className="shrink-0 px-3 py-2 rounded-lg bg-slate-100 text-slate-700"
-        >
-          Cerrar
-        </button>
-      </div>
-
-      <div className="p-4 max-h-[72vh] overflow-y-auto">
-        {afiliacionesPagadas.length === 0 ? (
-          <p className="text-center text-slate-500 py-8">
-            No existen afiliaciones pagadas.
-          </p>
-        ) : (
-          <>
-            {/* Móvil */}
+        <div className="p-4 space-y-3">
+          {loading && <p className="text-center text-slate-500 py-6">Consultando registros...</p>}
+          {error && <p className="bg-rose-50 text-rose-700 p-3 rounded-xl">{error}</p>}
+          {warning && <p className="bg-amber-50 text-amber-800 p-3 rounded-xl">{warning}</p>}
+          {!loading && !error && !filtradas.length && <p className="text-center text-slate-500 py-8">{busqueda?'No hay coincidencias.':'No hay cobros registrados.'}</p>}
+          {!loading && !error && visibles.length>0 && <>
             <div className="md:hidden space-y-3">
-              {afiliacionesFiltradas.map((pago, index) => (
-                <div
-                  key={`${pago.id_socio}-${pago.fecha_hora}-${index}`}
-                  className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
-                >
-                  <div>
-                    <p className="text-xs text-slate-500">
-                      Socio #{pago.id_socio}
-                    </p>
-
-                    <p className="font-semibold text-slate-900">
-                      {pago.nombreCompleto}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-xs text-slate-500">
-                      Monto pagado
-                    </p>
-
-                    <p className="text-xl font-bold text-emerald-600">
-                      {fmtMoney(
-                        pago.monto_afiliacion_papeleria
-                      )}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-xs text-slate-500">
-                      Fecha del pago
-                    </p>
-
-                    <p className="text-sm font-medium text-slate-900">
-                      {pago.fecha_hora
-                        ? new Date(
-                            pago.fecha_hora
-                          ).toLocaleString('es-MX')
-                        : '—'}
-                    </p>
-                  </div>
-
-                  <span className="inline-block px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 text-xs font-medium">
-                    {pago.estatus}
-                  </span>
-                </div>
-              ))}
+              {visibles.map(p=><div key={p[campoId]} className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
+                <div className="text-xs text-slate-500">#{p[campoId]} · Socio #{p.id_socio ?? '—'}</div>
+                <div className="font-semibold text-slate-900">{p.nombreCompleto}</div>
+                <div className={'text-xl font-bold '+(p.importe<0?'text-rose-600':'text-emerald-700')}>{fmtMoney(p.importe)}</div>
+                <div className="text-sm text-slate-600">{fmtFechaHora(p.fecha_hora)}</div>
+                {esAf && <div className="text-sm text-slate-600">Periodo: {fmtLongDate(p.periodo_renovacion)}</div>}
+                <span className="inline-block rounded-full px-2 py-1 text-xs bg-white text-slate-700 border border-slate-200">{esAf?(p.estatus || (p.afiliacion_papeleria===true?'Pago registrado (histórico)':'Registro histórico')):(p.multa_hoja===true?'Pagada':'Registro histórico')}</span>
+              </div>)}
             </div>
-
-            {/* Escritorio */}
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-slate-200">
-                    <th className="text-left px-3 py-3">
-                      Socio
-                    </th>
-
-                    <th className="text-left px-3 py-3">
-                      Nombre
-                    </th>
-
-                    <th className="text-left px-3 py-3">
-                      Monto
-                    </th>
-
-                    <th className="text-left px-3 py-3">
-                      Fecha
-                    </th>
-
-                    <th className="text-left px-3 py-3">
-                      Estatus
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {afiliacionesFiltradas.map((pago, index) => (
-                    <tr
-                      key={`${pago.id_socio}-${pago.fecha_hora}-${index}`}
-                      className="border-b border-slate-100"
-                    >
-                      <td className="px-3 py-3">
-                        #{pago.id_socio}
-                      </td>
-
-                      <td className="px-3 py-3 font-medium">
-                        {pago.nombreCompleto}
-                      </td>
-
-                      <td className="px-3 py-3 font-semibold text-emerald-600">
-                        {fmtMoney(
-                          pago.monto_afiliacion_papeleria
-                        )}
-                      </td>
-
-                      <td className="px-3 py-3">
-                        {pago.fecha_hora
-                          ? new Date(
-                              pago.fecha_hora
-                            ).toLocaleString('es-MX')
-                          : '—'}
-                      </td>
-
-                      <td className="px-3 py-3">
-                        <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 text-xs font-medium">
-                          {pago.estatus}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 text-slate-700"><tr>
+                  <th className="p-3">ID {esAf?'afiliación':'multa'}</th>
+                  <th className="p-3">Socio</th>
+                  <th className="p-3">Importe</th>
+                  <th className="p-3">Fecha y hora</th>
+                  {esAf && <th className="p-3">Periodo</th>}
+                  <th className="p-3">Estatus</th>
+                </tr></thead>
+                <tbody>{visibles.map(p=><tr key={p[campoId]} className="border-b border-slate-100">
+                  <td className="p-3">#{p[campoId]}</td>
+                  <td className="p-3"><div className="font-medium">{p.nombreCompleto}</div><div className="text-xs text-slate-500">Socio #{p.id_socio ?? '—'}</div></td>
+                  <td className={'p-3 font-semibold whitespace-nowrap '+(p.importe<0?'text-rose-600':'text-emerald-700')}>{fmtMoney(p.importe)}</td>
+                  <td className="p-3 whitespace-nowrap">{fmtFechaHora(p.fecha_hora)}</td>
+                  {esAf && <td className="p-3 whitespace-nowrap">{fmtLongDate(p.periodo_renovacion)}</td>}
+                  <td className="p-3"><span className="inline-block rounded-full px-2 py-1 text-xs bg-slate-100 text-slate-700">{esAf?(p.estatus || (p.afiliacion_papeleria===true?'Pago registrado (histórico)':'Registro histórico')):(p.multa_hoja===true?'Pagada':'Registro histórico')}</span></td>
+                </tr>)}</tbody>
               </table>
             </div>
-          </>
-        )}
+            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500">
+              <span>{filtradas.length} registros · Página {actual} de {paginas}</span>
+              <div className="flex gap-2">
+                <button type="button" disabled={actual<=1} onClick={()=>setPagina(actual-1)} className="px-3 py-2 border rounded-lg disabled:opacity-40">Anterior</button>
+                <button type="button" disabled={actual>=paginas} onClick={()=>setPagina(actual+1)} className="px-3 py-2 border rounded-lg disabled:opacity-40">Siguiente</button>
+              </div>
+            </div>
+          </>}
+        </div>
       </div>
     </div>
-  </div>
-)}
+  );
+}
 
-      {/* MODAL: Listado de Próximas Renovaciones */}
+const MultasRenovacionesModule=()=>{
+  const [datos,setDatos]=useState(ESTADO_INICIAL);
+  const [loading,setLoading]=useState(true);
+  const solicitud=useRef(null);
+  const [historial,setHistorial]=useState(null);
+  const [showRenovacionesModal,setShowRenovacionesModal]=useState(false);
+  const [renovSel,setRenovSel]=useState(null);
+  const [montoAfiliacion,setMontoAfiliacion]=useState('');
+  const [errorRenovacion,setErrorRenovacion]=useState('');
+  const [guardando,setGuardando]=useState(false);
+  const guardandoRef=useRef(false);
+  const [aviso,setAviso]=useState('');
+  const cargar=useCallback(async()=>{
+    solicitud.current?.abort();
+    const ctrl=new AbortController();
+    solicitud.current=ctrl;
+    setLoading(true);
+    try {
+      const r=await consultarDatos(ctrl.signal);
+      if (!ctrl.signal.aborted) setDatos(r);
+    } finally {
+      if (!ctrl.signal.aborted) setLoading(false);
+    }
+  },[]);
+  useEffect(()=>{cargar();return ()=>solicitud.current?.abort();},[cargar]);
+
+  const afiliaciones=useMemo(()=>datos.afiliaciones===null?null:prepararCobros(datos.afiliaciones,datos.socios,'monto_afiliacion_papeleria'),[datos]);
+  const multas=useMemo(()=>datos.multas===null?null:prepararCobros(datos.multas,datos.socios,'monto_multa_hoja'),[datos]);
+  const renovaciones=useMemo(()=>datos.socios===null || datos.afiliaciones===null?null:listarRenovaciones(datos.socios,datos.afiliaciones,hoyMexico()),[datos]);
+  const proximas=renovaciones?.filter(s=>s.dias>=0).length;
+  const vencidas=renovaciones?.filter(s=>s.dias<0).length;
+  const abrirRenovar=s=>{setRenovSel(s);setMontoAfiliacion('');setErrorRenovacion('');};
+  const cerrarRenovar=()=>{if (!guardandoRef.current){setRenovSel(null);setErrorRenovacion('');setMontoAfiliacion('');}};
+
+  const aplicarRenovacion=async()=>{
+    if (guardandoRef.current || !renovSel?.id_socio) return;
+    setErrorRenovacion('');
+    const importe=Number(montoAfiliacion);
+    if (!Number.isFinite(importe) || importe<=0 || Math.abs(importe*100-Math.round(importe*100))>0.000001) {
+      setErrorRenovacion('Ingresa un monto válido de hasta dos decimales.');return;
+    }
+    guardandoRef.current=true;setGuardando(true);
+    try {
+      // Verificar de nuevo el periodo con los datos reales antes de guardar.
+      const id=String(renovSel.id_socio);
+      const [socios,pagos]=await Promise.all([
+        leerTodo('socios','id_socio',CAMPOS_SOCIOS,undefined,{id_socio:'eq.'+id}),
+        leerTodo('pago_afiliaciones','id_afiliacion',CAMPOS_AF,undefined,{id_socio:'eq.'+id}),
+      ]);
+      if (!socios[0] || socios[0].estatus===false || normalizar(socios[0].estatus)==='inactivo') throw new Error('El socio no está activo.');
+      const v=vigencia(socios[0],pagos,hoyMexico());
+      if (!v || iso(v.nextAnniv)!==iso(renovSel.nextAnniv)) throw new Error('El periodo de renovación cambió o ya se pagó. Actualiza el listado.');
+      if (v.dias>30) throw new Error('La afiliación aún está vigente; puede renovarse 30 días antes.');
+      if (v.dias< -15) throw new Error('El periodo permitido para renovar esta afiliación ya venció (máximo 15 días después del aniversario).');
+      const partes=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
+      const t=k=>partes.find(x=>x.type===k).value;
+      const fecha_hora=t('year')+'-'+t('month')+'-'+t('day')+'T'+t('hour')+':'+t('minute')+':'+t('second');
+      const r=await fetch(SUPABASE_URL+'/rest/v1/pago_afiliaciones',{
+        method:'POST',headers:{...headers,'Content-Type':'application/json',Prefer:'return=minimal'},
+        body:JSON.stringify({id_socio:renovSel.id_socio,monto_afiliacion_papeleria:Math.round(importe*100)/100,afiliacion_papeleria:true,fecha_hora,periodo_renovacion:iso(v.nextAnniv),estatus:'AFILIACION PAGADA'})
+      });
+      if (!r.ok) {
+        const detalle=await r.text();
+        throw new Error(r.status===409 || detalle.includes('uq_pago_afiliacion_socio_periodo')?'La afiliación ya fue pagada para este periodo.':'No se pudo confirmar la afiliación; verifica el historial antes de reintentar.');
+      }
+      setRenovSel(null);setMontoAfiliacion('');setAviso('Afiliación registrada correctamente.');await cargar();
+    } catch(e) {setErrorRenovacion(e?.message || 'No se pudo renovar la afiliación.');}
+    finally {guardandoRef.current=false;setGuardando(false);}
+  };
+  const mostrar=(filas)=>loading?'…':filas===null?'—':fmtMoney(totalCobros(filas));
+  const error=Object.values(datos.errores).join(' ');
+  return (
+    <div className="p-6 space-y-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
+        <div><h2 className="text-2xl font-bold text-slate-900 mb-2">Multas y Renovaciones</h2><p className="text-slate-600">Control de afiliaciones, multas y renovaciones</p></div>
+        <button type="button" onClick={cargar} disabled={loading || guardando} className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-sm disabled:opacity-50">{loading?'Actualizando...':'Actualizar'}</button>
+      </div>
+      {error && <div role="alert" className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-800">{error} Pulsa Actualizar para volver a consultar. Los importes no disponibles se muestran con un guion.</div>}
+      {aviso && <div role="status" className="bg-emerald-50 text-emerald-800 rounded-xl px-4 py-3">{aviso}</div>}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <div className="bg-white rounded-2xl border border-slate-200 p-6">
+          <div className="flex items-center space-x-3 mb-2">
+            <div className="w-10 h-10 bg-blue-100 rounded-xl flex items-center justify-center shrink-0"><span className="text-blue-600">📆</span></div>
+            <div><h3 className="font-semibold text-slate-900">Próximas Renovaciones</h3><p className="text-2xl font-bold text-blue-600">{loading?'…':proximas ?? '—'}</p>{!loading && vencidas>0 && <p className="text-xs text-amber-700">{vencidas} vencidas</p>}</div>
+          </div>
+          <button type="button" onClick={()=>setShowRenovacionesModal(true)} className="mt-2 text-sm font-semibold text-blue-600 hover:underline">Ver próximas afiliaciones →</button>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-6">
+          <div className="flex items-center space-x-3 mb-2">
+            <div className="w-10 h-10 bg-emerald-100 rounded-xl flex items-center justify-center shrink-0"><span className="text-emerald-600">💳</span></div>
+            <div className="min-w-0"><h3 className="font-semibold text-slate-900">Acumulado de Afiliaciones</h3><p className="text-2xl font-bold text-emerald-600">{mostrar(afiliaciones)}</p></div>
+          </div>
+          <div className="flex justify-end mt-3"><button type="button" onClick={()=>setHistorial('afiliaciones')} className="text-sm font-medium text-emerald-700 hover:underline">Ver afiliaciones pagadas →</button></div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-6">
+          <div className="flex items-center space-x-3 mb-2">
+            <div className="w-10 h-10 bg-rose-100 rounded-xl flex items-center justify-center shrink-0"><span className="text-rose-600">📄</span></div>
+            <div className="min-w-0"><h3 className="font-semibold text-slate-900">Acumulado de multas por hoja</h3><p className="text-2xl font-bold text-rose-600">{mostrar(multas)}</p></div>
+          </div>
+          <div className="flex justify-end mt-3"><button type="button" onClick={()=>setHistorial('multas')} className="text-sm font-medium text-rose-700 hover:underline">Ver multas pagadas →</button></div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-6">
+          <div className="flex items-center space-x-3 mb-2">
+            <div className="w-10 h-10 bg-purple-100 rounded-xl flex items-center justify-center shrink-0"><span className="text-purple-600">⏰</span></div>
+            <div><h3 className="font-semibold text-slate-900">Acumulado de moras</h3><p className="text-2xl font-bold text-purple-600">{fmtMoney(0)}</p><p className="text-xs text-slate-500">Cálculo aún no habilitado</p></div>
+          </div>
+        </div>
+      </div>
+      {historial && <HistorialCobros key={historial} tipo={historial} filas={historial==='afiliaciones'?afiliaciones:multas} error={datos.errores[historial]} warning={datos.errores.socios?'No se pudieron consultar los nombres; los identificadores e importes se conservan.':''} loading={loading} cerrar={()=>setHistorial(null)}/>}
       {showRenovacionesModal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-start justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-4xl shadow-xl">
-            <div className="flex items-center justify-between p-4 border-b">
-              <h3 className="text-lg font-semibold">Socios pendientes de renovación (30 días antes del aniversario)</h3>
-              <button className="px-3 py-1 rounded-lg bg-slate-100" onClick={cerrarModalRenovaciones}>Cerrar</button>
-            </div>
-
-            <div className="p-4 max-h-[70vh] overflow-y-auto">
-              {proximasRenovaciones.length === 0 ? (
-                <p className="text-slate-600">No hay socios pendientes.</p>
-              ) : (
-                <div className="space-y-2">
-                  {proximasRenovaciones.map(s => (
-                    <div key={s.id_socio} className="p-3 bg-slate-50 rounded-lg border flex items-center justify-between">
-                      <div>
-                        <div className="font-medium text-slate-900">
-                          #{s.id_socio} — {s.nombre} {s.apellido_paterno} {s.apellido_materno}
-                        </div>
-                        <div className="text-sm text-slate-600">
-                          Miembro desde: <span className="font-medium">{fmtLongDate(s.miembro_desde)}</span>
-                          {' · '}Aniversario: <span className="font-medium">{fmtLongDate(s.nextAnniv)}</span>
-                          {' · '}Visible desde: <span className="font-medium">{fmtLongDate(s.apareceDesde)}</span>
-                        </div>
-                      </div>
-                      <button
-                        className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
-                        onClick={() => abrirRenovar(s)}
-                      >
-                        Renovar Afiliación
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* SUB-MODAL: Renovar afiliación (monto requerido) */}
-      {showRenovarModal && renovSel && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-xl p-5">
-            <h3 className="text-lg font-semibold mb-3">
-              Renovar afiliación — Socio #{renovSel.id_socio}
-            </h3>
-            <div className="space-y-4">
-              {errorRenovacion && (
-  <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-sm">
-    {errorRenovacion}
-  </div>
-)}
-              <div>
-                <label className="block text-sm text-slate-700 mb-1">Monto de afiliación</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  className="w-full px-3 py-2 border rounded-lg"
-                  value={montoAfiliacion}
-                  onChange={(e) => setMontoAfiliacion(e.target.value)}
-                  placeholder="0.00"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button className="px-4 py-2 rounded-lg bg-slate-100" onClick={cerrarRenovar}>Cancelar</button>
-                <button
-                  className="px-4 py-2 rounded-lg bg-emerald-600 text-white disabled:opacity-60"
-                  onClick={aplicarRenovacion}
-                  disabled={!(Number(montoAfiliacion) > 0)}
-                >
-                  Aceptar
-                </button>
-              </div>
+          <div className="bg-white rounded-2xl w-full max-w-4xl shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between p-4 border-b gap-3">
+              <div><h3 className="text-lg font-semibold">Socios pendientes de renovación</h3><p className="text-xs text-slate-500">Próximos 30 días y afiliaciones vencidas. Ventana de pago: hasta 15 días después del aniversario.</p></div>
+              <button type="button" className="px-3 py-1 rounded-lg bg-slate-100" onClick={()=>setShowRenovacionesModal(false)}>Cerrar</button>
+            </div>
+            <div className="p-4 space-y-2">
+              {loading?<p>Consultando renovaciones...</p>:renovaciones===null?<p className="text-rose-700">No se pudo verificar la vigencia de las afiliaciones.</p>:renovaciones.length===0?<p className="text-slate-600">No hay socios pendientes.</p>:renovaciones.map(s=><div key={s.id_socio} className="p-3 bg-slate-50 rounded-lg border flex flex-wrap gap-3 items-center justify-between">
+                <div><div className="font-medium text-slate-900">#{s.id_socio} — {nombreSocio(s)}</div><div className="text-sm text-slate-600">Miembro desde: {fmtLongDate(s.miembro_desde)} · Aniversario pendiente: {fmtLongDate(s.nextAnniv)}</div><div className={'text-xs mt-1 '+(s.dias<0?'text-amber-700':'text-blue-700')}>{s.dias<0?'Vencida hace '+(-s.dias)+' días':s.dias===0?'Vence hoy':'Faltan '+s.dias+' días'}{s.dias< -15?' · Fuera del plazo permitido':''}</div></div>
+                <button type="button" disabled={s.dias< -15} className="px-3 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-40" onClick={()=>abrirRenovar(s)}>Renovar Afiliación</button>
+              </div>)}
             </div>
           </div>
         </div>
       )}
-
+      {renovSel && (
+        <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-xl p-5">
+            <h3 className="text-lg font-semibold mb-3">Renovar afiliación — Socio #{renovSel.id_socio}</h3>
+            <div className="space-y-4">
+              {errorRenovacion && <div role="alert" className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-sm">{errorRenovacion}</div>}
+              <div><label className="block text-sm text-slate-700 mb-1">Monto de afiliación</label><input type="number" min="0" step="0.01" className="w-full px-3 py-2 border rounded-lg" value={montoAfiliacion} onChange={e=>setMontoAfiliacion(e.target.value)} disabled={guardando} placeholder="0.00"/></div>
+              <div className="flex justify-end gap-2 pt-2"><button type="button" className="px-4 py-2 rounded-lg bg-slate-100 disabled:opacity-50" onClick={cerrarRenovar} disabled={guardando}>Cancelar</button><button type="button" className="px-4 py-2 rounded-lg bg-emerald-600 text-white disabled:opacity-60" onClick={aplicarRenovacion} disabled={guardando || !(Number(montoAfiliacion)>0)}>{guardando?'Registrando...':'Aceptar'}</button></div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
-
 export default MultasRenovacionesModule;
