@@ -2171,15 +2171,9 @@ socioId = socio.id_socio;
   
 
     } else {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/legacy_alta_socio_con_afiliacion`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          Prefer: 'return=representation',
-        },
-      body: JSON.stringify({
+      // Esta RPC moderna comprueba la sesión y los permisos de admin en Supabase.
+      // authenticatedFetch enruta las RPC heredadas hacia una lista cerrada de Netlify.
+      const { data: inserted, error: altaError } = await supabase.rpc('legacy_alta_socio_con_afiliacion', {
   p_monto: String(montoAfiliacion).trim(),
   p_socio: {
   ...newSocio,
@@ -2287,14 +2281,11 @@ domicilio_pais:
   fecha_nacimiento:
     cleanDate(newSocio.fecha_nacimiento),
   },
-}),
-    });
-      if (!res.ok) {
-        const detalle = await res.json().catch(() => null);
-        throw new Error(detalle?.message || 'No se pudo registrar el socio y su pago de afiliación.');
+      });
+      if (altaError) {
+        throw new Error(altaError.message || 'No se pudo registrar el socio y su pago de afiliación.');
       }
 
-const inserted = await res.json();
 socio = inserted?.[0];
 
 if (!socio) {
@@ -5947,4 +5938,3 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
 };
 
 export default SociosModule;
-
