@@ -2,7 +2,7 @@ import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import { cargarFoliosPagos, leerPagosCompletos, resumenPrestamo, esCompensacionPago, sinMovimientoComp, etiquetaEstatusPago, colorEstatusPago, folioPago, nombreCuota, origenPago, fechaMovimientoPago, ordenarPendientes, sumaMoneda } from '../utils/foliosPagos';
 import { ProtectedImage, localInitialsAvatar } from './ProtectedAsset';
 import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZmtodGttbHZ1dHdkaXZtb2ZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA4MTc5NTUsImV4cCI6MjA2NjM5Mzk1NX0.c0iRma-dnlL29OR3ffq34nmZuj_ViApBTMG-6PEX_B4';
@@ -78,6 +78,91 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
   const [afore, setAfore] = useState(null);
   const [aportacionesAfore, setAportacionesAfore] = useState([]);
   const [errorAfore, setErrorAfore] = useState('');
+
+  // Salir de Android y cerrar la sesión son acciones distintas.
+  const appAndroid = typeof navigator !== 'undefined' && /(?:^|\s)FondoLegacyAndroid\/2(?:\s|$)/.test(navigator.userAgent);
+  const [showLogout, setShowLogout] = useState(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
+  const logoutRequest = useRef(null);
+
+  useEffect(() => {
+    const handleNativeResult = async (event) => {
+      const request = logoutRequest.current;
+      if (!request || event.detail?.requestId !== request ||
+          window.__fondoLegacyLogoutPending !== request) return;
+      // A result is consumed only once; keep the native monitor blocked until sign-out finishes.
+      logoutRequest.current = null;
+      if (event.detail.ok !== true) {
+        delete window.__fondoLegacyLogoutPending;
+        setLogoutBusy(false);
+        setLogoutError('No se pudo desactivar las notificaciones de este dispositivo. Revisa tu conexión e inténtalo nuevamente. Tu sesión sigue abierta.');
+        return;
+      }
+      try {
+        // App.js already handles the SIGNED_OUT event and clears portal state.
+        // Do not clear the UI first: a failed signOut must leave a usable session.
+        const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' });
+        if (signOutError) throw signOutError;
+      } catch (_) {
+        setLogoutBusy(false);
+        setLogoutError('No se pudo cerrar la sesión. Revisa tu conexión e inténtalo nuevamente.');
+      } finally {
+        if (window.__fondoLegacyLogoutPending === request) delete window.__fondoLegacyLogoutPending;
+      }
+    };
+    window.addEventListener('legacy-native-logout-result', handleNativeResult);
+    return () => window.removeEventListener('legacy-native-logout-result', handleNativeResult);
+  }, []);
+
+  const abrirCerrarSesion = () => {
+    setLogoutError('');
+    setShowLogout(true);
+  };
+
+  const solicitarCierreSesion = async () => {
+    if (logoutBusy || logoutRequest.current) return;
+    setLogoutError('');
+    setLogoutBusy(true);
+    if (!appAndroid) {
+      try {
+        await onLogout();
+      } catch (_) {
+        setLogoutBusy(false);
+        setLogoutError('No se pudo cerrar la sesión. Inténtalo nuevamente.');
+      }
+      return;
+    }
+    try {
+      // getSession renueva la sesión si es necesario. El JWT nunca pasa en una URL.
+      const { data, error: authError } = await supabase.auth.getSession();
+      if (authError || !data?.session?.access_token) throw new Error('SESSION_REQUIRED');
+      const request = window.crypto.randomUUID();
+      logoutRequest.current = request;
+      window.__fondoLegacyLogoutPending = request;
+      window.location.assign('/__legacy_app_logout?request=' + encodeURIComponent(request));
+    } catch (_) {
+      logoutRequest.current = null;
+      delete window.__fondoLegacyLogoutPending;
+      setLogoutBusy(false);
+      setLogoutError('No se pudo preparar el cierre de sesión. Revisa tu conexión e inténtalo nuevamente.');
+    }
+  };
+
+  const modalCerrarSesion = showLogout && (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="legacy-logout-title" className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+        <h2 id="legacy-logout-title" className="text-lg font-bold text-slate-900">Cerrar sesión</h2>
+        <p className="mt-3 text-sm text-slate-700">¿Estás seguro de que deseas cerrar sesión?</p>
+        {appAndroid && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Al cerrar sesión dejarás de recibir notificaciones en este dispositivo hasta que vuelvas a iniciar sesión.</p>}
+        {logoutError && <p role="alert" className="mt-3 text-sm text-red-700">{logoutError}</p>}
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button type="button" disabled={logoutBusy} onClick={() => setShowLogout(false)} className="rounded-xl bg-slate-100 px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50">No</button>
+          <button type="button" disabled={logoutBusy} onClick={solicitarCierreSesion} className="rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{logoutBusy ? 'Cerrando sesión…' : 'Sí, cerrar sesión'}</button>
+        </div>
+      </div>
+    </div>
+  );
 
   useEffect(() => {
     const cargar = async () => {
@@ -228,8 +313,9 @@ const SocioPortalModule = ({ currentUser, onLogout }) => {
       <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl border border-red-200 p-6 text-center max-w-md w-full">
           <p className="text-red-600 font-semibold">{error}</p>
-          <button onClick={onLogout} className="mt-4 px-4 py-2 rounded-xl bg-slate-900 text-white">Cerrar sesión</button>
+          <button onClick={abrirCerrarSesion} className="mt-4 px-4 py-2 rounded-xl bg-red-600 text-white">Cerrar sesión</button>
         </div>
+        {modalCerrarSesion}
       </div>
     );
   }
@@ -519,6 +605,7 @@ const MisAhorros = () => (
             ))}
           </div>
         </section>
+        <button type="button" onClick={abrirCerrarSesion} className="w-full rounded-2xl bg-red-600 px-4 py-3 text-sm font-semibold text-white hover:bg-red-700">Cerrar sesión</button>
       </div>
     );
   };
@@ -590,7 +677,7 @@ const MisAhorros = () => (
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 md:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center font-bold">FL</div><div><p className="font-bold text-slate-900 leading-tight">Fondo Legacy</p><p className="text-xs text-slate-500">Portal del socio</p></div></div>
-          <button onClick={onLogout} className="px-3 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Salir</button>
+          {appAndroid && <button type="button" onClick={() => window.location.assign('/__legacy_app_exit')} className="px-3 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Salir</button>}
         </div>
       </header>
 
@@ -620,8 +707,10 @@ const MisAhorros = () => (
           {navItems.map((item) => <button key={item.id} onClick={() => navegarPortal(item.id)} className={`min-w-[64px] px-2 py-1 rounded-xl text-center ${active === item.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500'}`}><span className="block text-lg">{item.icon}</span><span className="block text-[9px] leading-tight font-medium truncate">{item.label}</span></button>)}
         </div>
       </nav>
+      {modalCerrarSesion}
     </div>
   );
 };
 
 export default SocioPortalModule;
+
