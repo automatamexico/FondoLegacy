@@ -216,8 +216,8 @@ function ModalOperacion({tipo,bolsa,operacion,saldos,inversiones,alCerrar,alGuar
           {label('Inversión relacionada',<select className={campo} required disabled={congelado} value={form.referencia_id} onChange={e=>actualizar('referencia_id',e.target.value)}><option value="">Selecciona una inversión</option>{inversiones.map(i=><option key={i.id} value={i.id}>{'INT-'+String(i.folio).padStart(8,'0')} · {i.concepto} · pendiente {moneda(i.capital_pendiente)}</option>)}</select>)}
           {inversion&&<p className="text-sm text-indigo-700 bg-indigo-50 rounded-xl p-3">Capital por recuperar: <b>{moneda(inversion.capital_pendiente)}</b></p>}
           <div className="grid grid-cols-2 gap-3">
-            {label('Capital recuperado',<input className={campo} inputMode="decimal" value={form.capital} disabled={congelado} onChange={e=>actualizar('capital',e.target.value)}/>)}
-            {label('Rendimiento recibido',<input className={campo} inputMode="decimal" value={form.rendimiento} disabled={congelado} onChange={e=>actualizar('rendimiento',e.target.value)}/>)}
+            {label('Capital recuperado',<CampoMontoTesoreria name="tesoreria-capital-recuperado" valor={form.capital} disabled={congelado} onChange={v=>actualizar('capital',v)}/>)}
+            {label('Rendimiento recibido',<CampoMontoTesoreria name="tesoreria-rendimiento-recibido" valor={form.rendimiento} disabled={congelado} onChange={v=>actualizar('rendimiento',v)}/>)}
           </div>
         </div>:!esAnulacion&&label(esInversion?'Capital a invertir (MXN)':'Monto (MXN)',<CampoMontoTesoreria name="tesoreria-monto" required valor={form.monto} disabled={congelado} onChange={v=>actualizar('monto',v)}/>)}
         {label(esAnulacion?'Motivo de anulación *':'Concepto *',<input className={campo} required maxLength={250} value={form.concepto} disabled={congelado} onChange={e=>actualizar('concepto',e.target.value)}/>)}
