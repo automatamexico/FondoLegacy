@@ -669,6 +669,11 @@ const FormularioReferencia = ({
   );
 };
 
+// Datos adicionales exclusivos del alta (no forman parte de la edición).
+const altaSocioVacia = () => ({
+  sugerido:null, modo:'automatico', manual:'', referido:'', nombreReferente:'',
+  referenteSocio:'', cargando:true, error:''
+});
 const SociosModule = ({ currentUser }) => {
   const [sociosList, setSociosList] = useState([]);
   const [searchSocio, setSearchSocio] = useState('');
@@ -676,6 +681,8 @@ const SociosModule = ({ currentUser }) => {
 const [socioConFaltantes, setSocioConFaltantes] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [showConfirmRegistro, setShowConfirmRegistro] = useState(false);
+  const [altaDatos, setAltaDatos] = useState(altaSocioVacia);
+  const altaConfirmada = useRef(null);
   const [editingSocio, setEditingSocio] = useState(null);
  const [newSocio, setNewSocio] = useState({
   nombre: '',
@@ -1680,6 +1687,8 @@ const crearUsuarioSocio = async (socioId) => {
 };
 
   const resetForm = () => {
+  setAltaDatos(altaSocioVacia());
+  altaConfirmada.current = null;
  referenciasOriginales.current = {personal:null,familiar:null};
  setReferenciaId(null);
  setNewSocio({
@@ -1825,8 +1834,76 @@ if (documentoIdentidadInputRef.current) {
   setShowForm(false);
 };
 
+ const abrirConfirmacionRegistro = () => {
+  if (!editingSocio) {
+    setAltaDatos(prev => ({...prev, sugerido:null, cargando:true, error:''}));
+  }
+  setShowConfirmRegistro(true);
+ };
+
+ // Consultar el número real sugerido sin consumir la secuencia ni dar de alta.
+ useEffect(() => {
+  if (!showConfirmRegistro || editingSocio) return;
+  let cancelado = false;
+  (async () => {
+    try {
+      const {data, error: consultaError} = await supabase.rpc('legacy_numero_socio_sugerido');
+      if (consultaError) throw consultaError;
+      const numero = Number(data);
+      if (!Number.isSafeInteger(numero) || numero<1 || numero>=2147483647) {
+        throw new Error('No se pudo confirmar un número de socio válido.');
+      }
+      if (!cancelado) setAltaDatos(prev => ({...prev, sugerido:numero, cargando:false, error:''}));
+    } catch (err) {
+      if (!cancelado) setAltaDatos(prev => ({...prev, cargando:false,
+        error:err.message || 'No se pudo consultar el número de socio.'}));
+    }
+  })();
+  return () => { cancelado = true; };
+ }, [showConfirmRegistro, editingSocio]);
+
+ const confirmarNuevaAlta = () => {
+  if (saving || altaDatos.cargando || altaDatos.sugerido===null) return;
+  const textoNumero = altaDatos.modo==='manual' ? altaDatos.manual.trim() : String(altaDatos.sugerido);
+  const numero = Number(textoNumero);
+  const nombreReferente = textoMayusculas(altaDatos.nombreReferente).replace(/\s+/g,' ');
+  const fallar = mensaje => setAltaDatos(prev => ({...prev,error:mensaje}));
+  if (!/^\d+$/.test(textoNumero) || !Number.isSafeInteger(numero) || numero<1 || numero>=2147483647) {
+    fallar('Captura un número de socio entero y válido.'); return;
+  }
+  if (sociosList.some(s => Number(s.id_socio)===numero)) {
+    fallar('Ese número de socio ya está ocupado. Selecciona otro.'); return;
+  }
+  if (!['si','no'].includes(altaDatos.referido)) {
+    fallar('Indica si el nuevo socio fue referido.'); return;
+  }
+  if (altaDatos.referido==='si' && (!nombreReferente || nombreReferente.length>200 || !['si','no'].includes(altaDatos.referenteSocio))) {
+    fallar('Captura el nombre completo y si quien lo refirió es socio.'); return;
+  }
+  altaConfirmada.current = {
+    p_numero:numero,
+    p_fue_referido:altaDatos.referido==='si',
+    p_nombre_referente:altaDatos.referido==='si' ? nombreReferente : null,
+    p_referente_es_socio:altaDatos.referido==='si' ? altaDatos.referenteSocio==='si' : null
+  };
+  setShowConfirmRegistro(false);
+  try {
+    // Conserva el submit y la validación nativa del formulario existente.
+    socioFormRef.current?.requestSubmit();
+  } finally {
+    // No conservar la autorización si el navegador rechazó el formulario.
+    altaConfirmada.current = null;
+  }
+ };
+
  const handleAddOrUpdateSocio = async (e) => {
   e.preventDefault();
+  const datosAlta = altaConfirmada.current;
+  // También protege el alta si el formulario se envía con Enter.
+  if (!editingSocio && !datosAlta) {
+    abrirConfirmacionRegistro();
+    return;
+  }
 
   setShowConfirmRegistro(false);
   setError(null);
@@ -2173,7 +2250,8 @@ socioId = socio.id_socio;
     } else {
       // Esta RPC moderna comprueba la sesión y los permisos de admin en Supabase.
       // authenticatedFetch enruta las RPC heredadas hacia una lista cerrada de Netlify.
-      const { data: inserted, error: altaError } = await supabase.rpc('legacy_alta_socio_con_afiliacion', {
+      const { data: inserted, error: altaError } = await supabase.rpc('legacy_alta_socio_con_referido', {
+  ...datosAlta,
   p_monto: String(montoAfiliacion).trim(),
   p_socio: {
   ...newSocio,
@@ -4609,7 +4687,7 @@ domicilio_pais: '',
       
 <button
   type="button"
-  onClick={() => setShowConfirmRegistro(true)}
+  onClick={abrirConfirmacionRegistro}
   disabled={saving}
   className="col-span-full px-4 py-2 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 transition-colors font-medium"
 >
@@ -4984,8 +5062,88 @@ domicilio_pais: '',
           </div>
         </div>
       )}
-      {/* Modal Confirmar Registro */}
-      {showConfirmRegistro && (
+      {/* Modal ampliado: exclusivamente para registrar un socio nuevo. */}
+      {showConfirmRegistro && !editingSocio && (
+        <div className="fixed inset-0 z-[90] bg-black/50 flex items-center justify-center p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="alta-socio-titulo"
+            className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="p-5 border-b border-slate-200">
+              <h3 id="alta-socio-titulo" className="text-lg font-bold text-slate-900">Confirmar registro de socio</h3>
+              <p className="text-sm text-slate-600 mt-1">¿La información capturada es correcta?</p>
+            </div>
+            <div className="p-5 space-y-5">
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4">
+                <p className="text-sm text-emerald-800">Número de socio sugerido</p>
+                <p className="text-3xl font-bold text-emerald-800 mt-1">
+                  {altaDatos.cargando ? 'Consultando…' : altaDatos.sugerido===null ? '—' : '#' + altaDatos.sugerido}
+                </p>
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-semibold text-slate-800 mb-2">¿Qué número deseas asignar?</legend>
+                {[['automatico','Conservar el número sugerido'],['manual','Asignar un número manualmente']].map(([valor,etiqueta]) => (
+                  <label key={valor} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 cursor-pointer text-sm">
+                    <input type="radio" name="alta-numero-modo" value={valor}
+                      checked={altaDatos.modo===valor} onChange={() => setAltaDatos(prev=>({...prev,modo:valor,error:''}))} />
+                    {etiqueta}
+                  </label>
+                ))}
+                {altaDatos.modo==='manual' && (
+                  <label className="block text-sm font-medium text-slate-700">
+                    Número de socio
+                    <input type="text" inputMode="numeric" maxLength={10} value={altaDatos.manual} placeholder="Escribe un número disponible"
+                      onChange={e=>setAltaDatos(prev=>({...prev,manual:e.target.value,error:''}))}
+                      className="mt-1 w-full px-3 py-2 border border-slate-200 rounded-lg" />
+                  </label>
+                )}
+                <p className="text-xs text-slate-500">Se comprobará que el número esté libre antes de guardar.</p>
+              </fieldset>
+              <fieldset className="border-t border-slate-200 pt-4">
+                <legend className="text-sm font-semibold text-slate-800 pt-4">¿El nuevo socio fue referido?</legend>
+                <div className="grid grid-cols-2 gap-2 mt-2">
+                  {[['si','Sí'],['no','No']].map(([valor,etiqueta])=>(
+                    <label key={valor} className="flex items-center gap-2 border border-slate-200 rounded-lg p-3 cursor-pointer text-sm">
+                      <input type="radio" name="alta-fue-referido" value={valor} checked={altaDatos.referido===valor}
+                        onChange={()=>setAltaDatos(prev=>({...prev,referido:valor,nombreReferente:valor==='no'?'':prev.nombreReferente,referenteSocio:valor==='no'?'':prev.referenteSocio,error:''}))} />
+                      {etiqueta}
+                    </label>
+                  ))}
+                </div>
+                {altaDatos.referido==='si' && (
+                  <div className="space-y-3 mt-3">
+                    <label className="block text-sm font-medium text-slate-700">
+                      ¿Quién lo refirió? Nombre completo *
+                      <input type="text" maxLength={200} placeholder="Nombre y apellidos" value={altaDatos.nombreReferente}
+                        onChange={e=>setAltaDatos(prev=>({...prev,nombreReferente:e.target.value.toUpperCase(),error:''}))}
+                        className="mt-1 w-full px-3 py-2 border border-slate-200 rounded-lg" />
+                    </label>
+                    <fieldset>
+                      <legend className="text-sm font-medium text-slate-700">¿La persona que lo refirió es socio de Fondo Legacy? *</legend>
+                      <div className="grid grid-cols-2 gap-2 mt-2">
+                        {[['si','Sí'],['no','No']].map(([valor,etiqueta])=>(
+                          <label key={valor} className="flex items-center gap-2 border border-slate-200 rounded-lg p-3 cursor-pointer text-sm">
+                            <input type="radio" name="alta-referente-socio" value={valor} checked={altaDatos.referenteSocio===valor}
+                              onChange={()=>setAltaDatos(prev=>({...prev,referenteSocio:valor,error:''}))} />
+                            {etiqueta}
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
+                  </div>
+                )}
+              </fieldset>
+              {altaDatos.error && <p role="alert" className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{altaDatos.error}</p>}
+            </div>
+            <div className="p-4 border-t border-slate-200 flex justify-end gap-3 bg-white sticky bottom-0">
+              <button type="button" onClick={()=>setShowConfirmRegistro(false)}
+                className="px-4 py-2 border border-slate-200 rounded-xl text-slate-700 font-medium">Cancelar</button>
+              <button type="button" onClick={confirmarNuevaAlta} disabled={saving || altaDatos.cargando || altaDatos.sugerido===null}
+                className="px-4 py-2 bg-emerald-600 text-white rounded-xl font-medium hover:bg-emerald-700 disabled:opacity-50">Confirmar registro</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal Confirmar Registro (edición sin cambios) */}
+      {showConfirmRegistro && editingSocio && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full text-center">
             <h3 className="text-lg font-bold text-slate-900 mb-4">
