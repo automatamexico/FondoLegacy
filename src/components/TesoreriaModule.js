@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BOLSAS,TIPOS,nombreBolsa,moneda,fechaCorta,horaLocal,consultarSaldos,consultarHistorial,
   consultarInversiones,valorMonto,subirComprobante,abrirComprobante,registrarOperacion } from '../lib/tesoreria';
 
@@ -12,6 +12,129 @@ const nombreOperacion={retiro:'Registrar retiro',traspaso:'Traspasar entre bolsa
   recuperacion:'Registrar recuperación',anulacion:'Anular movimiento'};
 const sumar=(v,k)=>v.reduce((s,r)=>s+Math.round(Number(r[k]||0)*100),0)/100;
 const label=(text,children)=><label className="block min-w-0"><span className="block text-sm font-medium text-slate-700 mb-1.5">{text}</span>{children}</label>;
+
+// El valor interno es un decimal sin símbolos. La parte entera se escribe en
+// pesos (5 -> $5.00, 50 -> $50.00); los centavos se editan después del punto.
+const formatearMontoCaptura = (valor) => {
+  if (valor === '' || valor == null) return '';
+  const texto = String(valor);
+  if (!/^-?\d+(?:\.\d{0,2})?$/.test(texto)) return '';
+  const [entero, decimal = ''] = texto.split('.');
+  return (entero.startsWith('-') ? '-$' : '$') +
+    entero.replace(/^-/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + decimal.padEnd(2, '0');
+};
+
+const interpretarMontoCaptura = (entrada, cursor) => {
+  const texto = entrada.replace(/[$,\s]/g, '');
+  if (!texto) return { valor: '', cursor: 0 };
+  if (!/^\d*\.?\d*$/.test(texto)) return null;
+  const [entero, decimales = ''] = texto.split('.');
+  if (!entero && !/[1-9]/.test(decimales)) {
+    return { valor: '', cursor: 0 };
+  }
+  const pesos = (entero || '0').replace(/^0+(?=\d)/, '');
+  // Límite de seguridad de representación numérica exacta en centavos.
+  if (pesos.length > 13) return null;
+  const valor = pesos + '.' + decimales.slice(0, 2).padEnd(2, '0');
+  const formato = formatearMontoCaptura(valor);
+  const puntoEntrada = entrada.indexOf('.');
+  const puntoFormato = formato.indexOf('.');
+  if (puntoEntrada !== -1 && cursor > puntoEntrada) {
+    const nCentavos = entrada.slice(puntoEntrada + 1, cursor).replace(/\D/g, '').length;
+    return { valor, cursor: puntoFormato + 1 + Math.min(2, nCentavos) };
+  }
+  const digitosDerecha = entrada.slice(cursor, puntoEntrada === -1 ? undefined : puntoEntrada).replace(/\D/g, '').length;
+  let posicion = puntoFormato;
+  let pendientes = digitosDerecha;
+  while (pendientes > 0 && posicion > 1) {
+    posicion--;
+    if (/\d/.test(formato[posicion])) pendientes--;
+  }
+  return { valor, cursor: posicion };
+};
+
+const CampoMontoTesoreria = ({ name, valor, onChange, required, disabled }) => {
+  const inputRef = useRef(null);
+  const caretRef = useRef(null);
+  const display = formatearMontoCaptura(valor);
+  useLayoutEffect(() => {
+    if (caretRef.current != null && inputRef.current === document.activeElement) {
+      inputRef.current.setSelectionRange(caretRef.current, caretRef.current);
+    }
+    caretRef.current = null;
+  });
+  const actualizar = (resultado) => {
+    if (!resultado) {
+      if (inputRef.current) inputRef.current.value = display;
+      return;
+    }
+    caretRef.current = resultado.cursor;
+    onChange(resultado.valor);
+    // También reposicionar cuando el valor no cambió (por ejemplo, borrar una coma).
+    if (resultado.valor === String(valor ?? '') && inputRef.current) {
+      inputRef.current.value = display;
+      inputRef.current.setSelectionRange(resultado.cursor, resultado.cursor);
+    }
+  };
+  return (
+    <input ref={inputRef} type="text" inputMode="decimal" id={name} name={name} value={display}
+      autoComplete="off" required={required} disabled={disabled}
+      placeholder="$0.00"
+      onFocus={(e) => {
+        const el = e.currentTarget;
+        const punto = display.indexOf('.');
+        if (punto >= 0 && el.selectionStart === display.length && el.selectionEnd === display.length) {
+          el.setSelectionRange(punto, punto);
+        }
+      }}
+      onKeyDown={(e) => {
+        const el = e.currentTarget;
+        if (e.key === '.' && display && el.selectionStart === el.selectionEnd) {
+          e.preventDefault();
+          const punto = display.indexOf('.') + 1;
+          el.setSelectionRange(punto, punto + 2);
+        } else if (e.key === 'Backspace' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart - 1] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart - 1, el.selectionStart - 1);
+        } else if (e.key === 'Delete' && el.selectionStart === el.selectionEnd &&
+          display[el.selectionStart] === '.') {
+          e.preventDefault(); el.setSelectionRange(el.selectionStart + 1, el.selectionStart + 1);
+        }
+      }}
+      onChange={(e) => {
+        const entrada = e.target.value;
+        const cursor = e.target.selectionStart ?? entrada.length;
+        // Teclados móviles pueden insertar el punto antes del que ya muestra la máscara.
+        if (entrada.split('.').length === 3 && display.includes('.')) {
+          const nuevoPunto = display.indexOf('.') + 1;
+          e.target.value = display;
+          e.target.setSelectionRange(nuevoPunto, nuevoPunto + 2);
+          return;
+        }
+        actualizar(interpretarMontoCaptura(entrada, cursor));
+      }}
+      onPaste={(e) => {
+        const texto = e.clipboardData.getData('text').trim();
+        const a = e.currentTarget.selectionStart ?? 0;
+        const b = e.currentTarget.selectionEnd ?? a;
+        if (!/^(?:\$\s*)?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(texto)) {
+          e.preventDefault();
+          return;
+        }
+        // Un importe completo pegado sustituye los ceros/formato previos.
+        if (texto.includes('$') || texto.includes('.') || texto.includes(',') || a === 0 && b === display.length || !display) {
+          e.preventDefault();
+          const resultado = interpretarMontoCaptura(texto, texto.length);
+          if (resultado) {
+            const formatted = formatearMontoCaptura(resultado.valor);
+            actualizar({ ...resultado, cursor: formatted.indexOf('.') < 0 ? 0 : formatted.indexOf('.') });
+          }
+        }
+      }}
+      className={campo + ' tabular-nums'}
+    />
+  );
+};
 
 function ModalOperacion({tipo,bolsa,operacion,saldos,inversiones,alCerrar,alGuardar}) {
   const [id]=useState(()=>crypto.randomUUID());
@@ -96,7 +219,9 @@ function ModalOperacion({tipo,bolsa,operacion,saldos,inversiones,alCerrar,alGuar
             {label('Capital recuperado',<input className={campo} inputMode="decimal" value={form.capital} disabled={congelado} onChange={e=>actualizar('capital',e.target.value)}/>)}
             {label('Rendimiento recibido',<input className={campo} inputMode="decimal" value={form.rendimiento} disabled={congelado} onChange={e=>actualizar('rendimiento',e.target.value)}/>)}
           </div>
-        </div>:!esAnulacion&&label(esInversion?'Capital a invertir (MXN)':'Monto (MXN)',<input className={campo} required inputMode="decimal" placeholder="0.00" value={form.monto} disabled={congelado} onChange={e=>actualizar('monto',e.target.value)}/>)}
+        </div>:!esAnulacion&&label(esInversion?'Capital a invertir (MXN)':'Monto (MXN)',(esRetiro||esTraspaso)
+          ?<CampoMontoTesoreria name="tesoreria-monto" required valor={form.monto} disabled={congelado} onChange={v=>actualizar('monto',v)}/>
+          :<input className={campo} required inputMode="decimal" placeholder="0.00" value={form.monto} disabled={congelado} onChange={e=>actualizar('monto',e.target.value)}/>)}
         {label(esAnulacion?'Motivo de anulación *':'Concepto *',<input className={campo} required maxLength={250} value={form.concepto} disabled={congelado} onChange={e=>actualizar('concepto',e.target.value)}/>)}
         {(esRetiro||esInversion||esRecuperacion)&&<>
           {label(esInversion?'Destino / institución *':esRetiro?'Beneficiario o proveedor *':'Quién devuelve los recursos',<input className={campo} required={esRetiro||esInversion} maxLength={200} disabled={congelado} value={form.beneficiario} onChange={e=>actualizar('beneficiario',e.target.value)}/>)}
