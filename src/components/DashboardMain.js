@@ -500,6 +500,14 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
   };
   const saldoTesoreria = categoria => datos?.saldosTesoreria?.find(x=>x.categoria===categoria)?.saldo;
   const verSaldoTesoreria = categoria => saldoTesoreria(categoria)==null?'—':formatCurrency(saldoTesoreria(categoria));
+  // Cobros: distinguir el acumulado recaudado del saldo disponible después de movimientos.
+  // Las bolsas ya se consultan por el mismo RPC que Tesorería Interna.
+  const recaudadoTesoreria = categoria => {
+    const importe = datos?.saldosTesoreria?.find(x=>x.categoria===categoria)?.recaudado;
+    return importe != null && String(importe).trim()!=='' && Number.isFinite(Number(importe)) ? importe : null;
+  };
+  const verRecaudadoTesoreria = categoria => recaudadoTesoreria(categoria)==null?'—':formatCurrency(recaudadoTesoreria(categoria));
+  const notaCobroTesoreria = categoria => (recaudadoTesoreria(categoria)==null?'Recaudado no disponible · ':'')+'Saldo disponible: '+verSaldoTesoreria(categoria);
   const abrirTesoreria=categoria=>{
     if(typeof onNavigate==='function' && (!canNavigate||canNavigate('tesoreria'))) onNavigate('tesoreria',categoria);
   };
@@ -508,7 +516,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       title: 'Socios registrados',
       value: stats.totalSocios.toLocaleString(),
       icon: (
-        <svg className="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
         </svg>
       ),
@@ -519,7 +527,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       title: 'Ahorro acumulado',
       value: formatCurrency(stats.ahorrosAcumulados),
       icon: (
-        <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
         </svg>
       ),
@@ -531,7 +539,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       detalle: 'activos',
       value: stats.prestamosActivos.toLocaleString(),
       icon: (
-        <svg className="w-8 h-8 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1" />
         </svg>
       ),
@@ -542,7 +550,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       title: 'Total Prestado \\ Capital por Recuperar',
       value: formatCurrency(stats.montoTotalPrestado),
       icon: (
-        <svg className="w-8 h-8 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
         </svg>
       ),
@@ -554,7 +562,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       nota: 'Incluye intereses históricos sin distribución',
       value: formatCurrency(stats.interesesAcumulados),
       icon: (
-        <svg className="w-8 h-8 text-sky-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-sky-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-2.21 0-4 1.343-4 3s1.79 3 4 3 4 1.343 4 3-1.79 3-4 3m0-12c1.11 0 2.08.402 2.6 1M12 8V7m0 1v8" />
         </svg>
       ),
@@ -566,7 +574,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       detalle: 'proximos',
       value: stats.proximosPagos.toLocaleString(),
       icon: (
-        <svg className="w-8 h-8 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
         </svg>
       ),
@@ -578,7 +586,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       detalle: 'vencidos',
       value: stats.pagosVencidos.toLocaleString(),
       icon: (
-        <svg className="w-8 h-8 text-fuchsia-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-fuchsia-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       ),
@@ -591,7 +599,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       value: stats.proximasRenovaciones == null ? '—' : stats.proximasRenovaciones.toLocaleString(),
       nota: datos?.errorRenovaciones ? 'No disponible. Actualiza para reintentar.' : '',
       icon: (
-        <svg className="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
         </svg>
       ),
@@ -604,7 +612,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       value: verSaldoTesoreria('sobres'),
       nota: saldoTesoreria('sobres')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
-        <svg className="w-8 h-8 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h18v14H3V7zm0 0l9 7 9-7M5 7V3h14v4" />
         </svg>
       ),
@@ -617,7 +625,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       value: verSaldoTesoreria('inversiones'),
       nota: saldoTesoreria('inversiones')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
-        <svg className="w-8 h-8 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 19h18M4 15l5-5 4 4 7-9m-5 0h5v5" />
         </svg>
       ),
@@ -630,7 +638,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       value: verSaldoTesoreria('gastos_generales'),
       nota: saldoTesoreria('gastos_generales')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
-        <svg className="w-8 h-8 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 3h12v18l-3-2-3 2-3-2-3 2V3zm3 5h6m-6 4h6m-6 4h4" />
         </svg>
       ),
@@ -643,22 +651,72 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       value: verSaldoTesoreria('sueldos'),
       nota: saldoTesoreria('sueldos')==null?'Saldo no disponible':'Saldo disponible en Tesorería Interna',
       icon: (
-        <svg className="w-8 h-8 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h18v14H3V7zm5 0V4h8v3M3 13h18M10 13v2h4v-2" />
         </svg>
       ),
       bgColor: 'bg-emerald-100',
       textColor: 'text-emerald-800',
     },
+    {
+      title: 'Afiliaciones cobradas',
+      tesoreria: 'afiliaciones',
+      value: verRecaudadoTesoreria('afiliaciones'),
+      nota: notaCobroTesoreria('afiliaciones'),
+      icon: (
+        <svg className="w-6 h-6 text-cyan-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <rect x="3" y="5" width="18" height="14" rx="2" strokeWidth="2"/>
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h18M7 15h4"/>
+        </svg>
+      ),
+      bgColor: 'bg-cyan-100',
+      textColor: 'text-cyan-800',
+    },
+    {
+      title: 'Multas por hoja cobradas',
+      tesoreria: 'multas_hoja',
+      value: verRecaudadoTesoreria('multas_hoja'),
+      nota: notaCobroTesoreria('multas_hoja'),
+      icon: (
+        <svg className="w-6 h-6 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 3h8l4 4v14H6V3zm8 0v4h4M9 11h6m-6 4h6m-6 3h4"/>
+        </svg>
+      ),
+      bgColor: 'bg-amber-100',
+      textColor: 'text-amber-800',
+    },
+    {
+      title: 'Moras cobradas',
+      tesoreria: 'moras',
+      value: verRecaudadoTesoreria('moras'),
+      nota: notaCobroTesoreria('moras'),
+      icon: (
+        <svg className="w-6 h-6 text-violet-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" strokeWidth="2"/>
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 7v5l3 2"/>
+        </svg>
+      ),
+      bgColor: 'bg-violet-100',
+      textColor: 'text-violet-800',
+    },
   ];
 
 
   return (
-    <div className="p-3 md:p-6 space-y-8 bg-slate-50 min-h-full">
-      <div className="text-center">
-        <h1 className="text-4xl font-extrabold text-slate-900 mb-2">Panel de Control Financiero</h1>
-        <p className="text-xl text-slate-600">Resumen ejecutivo de tus operaciones</p>
-      </div>
+    <div className="p-3 md:p-4 space-y-4 bg-slate-50 min-h-full">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl md:text-3xl font-bold leading-tight text-slate-900">Panel de Control Financiero</h1>
+          <p className="mt-1 text-sm text-slate-600">Resumen ejecutivo de tus operaciones</p>
+        </div>
+        {!loading && !error && datos && (
+          <div className="flex items-center gap-2 shrink-0">
+            {refreshing && <span role="status" className="text-xs text-slate-500">Actualizando...</span>}
+            <button type="button" disabled={refreshing} onClick={()=>setRevision(r=>r+1)}
+              className="px-3 py-2 text-sm rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-50">Actualizar</button>
+          </div>
+        )}
+      </header>
       {loading && (
         <div className="flex justify-center items-center h-64" role="status">
           <div className="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-blue-500"/>
@@ -673,11 +731,6 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       )}
       {!loading && !error && datos && (
         <>
-          <div className="flex items-center justify-end gap-3">
-            {refreshing && <span role="status" className="text-xs text-slate-500">Actualizando...</span>}
-            <button type="button" disabled={refreshing} onClick={()=>setRevision(r=>r+1)}
-              className="px-4 py-2 text-sm rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-50">Actualizar</button>
-          </div>
           {datos.errorRenovaciones && (
             <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3" role="alert">
               <span><strong>Próximas renovaciones no disponibles.</strong> {datos.errorRenovaciones} Los demás indicadores sí se actualizaron.</span>
@@ -688,25 +741,25 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
           {datos.errorTesoreria && <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3 text-sm" role="alert">
             {datos.errorTesoreria} Los demás indicadores se mantienen disponibles.
           </div>}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="grid gap-3 md:gap-4" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 230px), 1fr))'}}>
             {dashboardCards.map(card=>{
               const contenido = (
                 <>
-                  <div className="flex items-center justify-between gap-2 mb-4">
-                    <h3 className={'text-lg font-semibold '+card.textColor}>{card.title}</h3>
-                    <div className="p-2 rounded-full bg-white/30 shrink-0">{card.icon}</div>
+                  <div className="w-full flex items-center justify-between gap-2 min-h-[2.5rem] mb-1">
+                    <h3 className={'text-sm sm:text-base font-semibold leading-snug min-w-0 '+card.textColor}>{card.title}</h3>
+                    <div className="p-1.5 rounded-lg bg-white/40 shrink-0">{card.icon}</div>
                   </div>
-                  <p className={'text-3xl xl:text-4xl font-bold tabular-nums break-words '+card.textColor}>{card.value}</p>
-                  {card.nota && <p className={'mt-2 text-xs '+card.textColor}>{card.nota}</p>}
-                  {card.detalle && <p className={'mt-3 text-sm font-semibold '+card.textColor}>Ver listado →</p>}
-                  {card.tesoreria && typeof onNavigate==='function' && (!canNavigate||canNavigate('tesoreria')) && <p className={'mt-3 text-sm font-semibold '+card.textColor}>Ver movimientos →</p>}
+                  <p className={'w-full text-2xl xl:text-3xl leading-tight font-bold tabular-nums break-words '+card.textColor}>{card.value}</p>
+                  {card.nota && <p className={'mt-1 text-xs leading-snug '+card.textColor}>{card.nota}</p>}
+                  {card.detalle && <p className={'mt-1.5 text-xs font-semibold '+card.textColor}>Ver listado →</p>}
+                  {card.tesoreria && typeof onNavigate==='function' && (!canNavigate||canNavigate('tesoreria')) && <p className={'mt-1.5 text-xs font-semibold '+card.textColor}>Ver movimientos →</p>}
                 </>
               );
-              const clases='relative '+card.bgColor+' rounded-2xl shadow-lg p-6 min-w-0';
+              const clases='relative '+card.bgColor+' rounded-xl shadow-sm p-3 sm:p-4 min-w-0 flex flex-col items-start';
               const tesoreriaNavegable=card.tesoreria && typeof onNavigate==='function' && (!canNavigate||canNavigate('tesoreria'));
               return card.detalle || tesoreriaNavegable ? (
                 <button type="button" key={card.title} onClick={()=>tesoreriaNavegable?abrirTesoreria(card.tesoreria):setDetalle(card.detalle)}
-                  className={clases+' text-left hover:-translate-y-1 hover:shadow-xl transition focus:outline-none focus:ring-2 focus:ring-blue-500'}>
+                  className={clases+' text-left hover:shadow-md transition-shadow focus:outline-none focus:ring-2 focus:ring-blue-500'}>
                   {contenido}
                 </button>
               ) : <div key={card.title} className={clases}>{contenido}</div>;
