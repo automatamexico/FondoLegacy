@@ -1,3 +1,4 @@
+import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import {CompensacionesHistorial} from './CompensacionAhorroModal';
 import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
 import React, { useState, useEffect } from 'react';
@@ -1198,7 +1199,7 @@ const confirmarRestaurarPrestamo = async () => {
                     {resultadoComp.filas.map(r=>(
                       <tr key={r.id} className="border-t border-slate-100">
                         <td className="px-4 py-3 whitespace-nowrap"><p className="text-xs text-slate-500">{formatFechaHora(r.registrado_en)}</p><p className="font-semibold text-slate-900">{r.folio_compensacion}</p></td>
-                        <td className="px-4 py-3"><p className="font-medium">{r.socio_nombre}</p><p className="text-xs text-slate-500">Socio #{r.id_socio} · Préstamo #{r.id_prestamo}</p></td>
+                        <td className="px-4 py-3"><p className="font-medium">{r.socio_nombre}</p><p className="text-xs text-slate-500">Socio #{r.id_socio} · Préstamo #{numeroPrestamoVisible(r)} <span className="text-slate-500">(ID interno {r.id_prestamo})</span></p></td>
                         <td className="px-4 py-3">{r.modalidad==='capital'?'Abono a capital':'Pago de cuotas con ahorro'}</td>
                         <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">{formatCurrency(r.monto)}</td>
                         <td className="px-4 py-3">{r.actor_nombre} · Admin #{r.actor_usuario}</td>
