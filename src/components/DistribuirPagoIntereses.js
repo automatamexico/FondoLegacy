@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { supabase } from '../supabaseClient';
+import { MoraResumen,MoraDecisionFields,useMoraPago } from './MorasLegacy';
+import { tieneMora } from '../lib/moras';
 
 export const categoriasDistribucion = [
   ['sobres', 'Sobres'],
@@ -72,7 +74,7 @@ export function calcularDistribucion(base, seleccion, porcentajes) {
 // Su importe bruto y su reparto se registran en una única operación SQL.
 export async function registrarPagoDistribuido({ idPago, idPrestamo, distribucion, formaPago, nota, fechaHora }) {
   if (!idPago || !idPrestamo || !distribucion) throw new Error('Faltan datos del pago.');
-  const { error, data } = await supabase.rpc('legacy_registrar_pago_distribuido', {
+  const { error, data } = await supabase.rpc('legacy_pago_distribuido_con_mora', {
     p_id_pago: idPago,
     p_id_prestamo: idPrestamo,
     p_monto: (distribucion.total / 100).toFixed(2),
@@ -81,16 +83,19 @@ export async function registrarPagoDistribuido({ idPago, idPrestamo, distribucio
     p_forma_pago: formaPago,
     p_nota: nota || null,
     p_fecha_hora_pago: fechaHora,
+    p_mora: distribucion.mora || null,
   });
   if (error) throw new Error(error.message || 'No se pudo registrar el pago y su distribución.');
   if (!data || data.id_pago == null) throw new Error('No se pudo confirmar el registro. Consulta el historial antes de reintentar.');
   window.dispatchEvent(new Event('legacy:pago-registrado'));
+  if (distribucion.mora) window.dispatchEvent(new Event('legacy:tesoreria-actualizada'));
   return data;
 }
 
 export default function DistribuirPagoIntereses({ monto, prestamo, cuota, onCancelar, onConfirmar, guardando }) {
   const [seleccion, setSeleccion] = useState({});
   const [porcentajes, setPorcentajes] = useState({});
+  const mora = useMoraPago(cuota?.id_pago);
   let base = null, reparto = null, error = '';
   try {
     base = calcularBasePago(monto, prestamo, cuota);
@@ -110,6 +115,14 @@ export default function DistribuirPagoIntereses({ monto, prestamo, cuota, onCanc
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3"><p className="text-xs text-emerald-700">Interés a distribuir</p><p className="font-bold text-emerald-900 tabular-nums">{formatoIntereses(base.interes)}</p></div>
           </div>
         )}
+        {mora.loading && <p className="text-sm text-slate-500">Verificando si la cuota tiene mora...</p>}
+        {mora.error && <div role="alert" className="bg-rose-50 rounded-lg p-3 text-sm text-rose-700">{mora.error}<button type="button" disabled={guardando} className="ml-2 underline font-semibold" onClick={mora.reintentar}>Volver a consultar</button></div>}
+        {tieneMora(mora.detalle) && <div className="border border-violet-200 rounded-xl p-3 space-y-3">
+          <h3 className="text-lg font-bold text-violet-900">Gestionar mora de la cuota</h3>
+          <MoraResumen d={mora.detalle}/>
+          <MoraDecisionFields detalle={mora.detalle} borrador={mora.borrador} onChange={mora.actualizar} disabled={guardando} enPago capturaTotal={base?base.total/100:null}/>
+          <button type="button" disabled={guardando} className="text-xs text-violet-700 underline" onClick={mora.reintentar}>Actualizar cálculo</button>
+        </div>}
         <div className="space-y-2">
           {categoriasDistribucion.map(([clave, etiqueta]) => (
             <div key={clave} className="rounded-lg border border-slate-200 p-3">
@@ -140,7 +153,7 @@ export default function DistribuirPagoIntereses({ monto, prestamo, cuota, onCanc
         {error && <p role="alert" className="text-sm rounded-lg bg-red-50 text-red-700 p-3">{error}</p>}
         <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
           <button type="button" disabled={guardando} onClick={onCancelar} className="px-4 py-2 rounded-lg bg-slate-100">Regresar</button>
-          <button type="button" disabled={guardando || !reparto} onClick={() => onConfirmar(reparto)}
+          <button type="button" disabled={guardando || !reparto || !mora.valido} onClick={() => onConfirmar({...reparto,mora:mora.preparar()})}
             className="px-4 py-2 rounded-lg bg-emerald-600 text-white disabled:opacity-50">
             {guardando ? 'Aplicando…' : 'Confirmar y aplicar pago'}
           </button>
