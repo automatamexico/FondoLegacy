@@ -219,9 +219,7 @@ function ModalOperacion({tipo,bolsa,operacion,saldos,inversiones,alCerrar,alGuar
             {label('Capital recuperado',<input className={campo} inputMode="decimal" value={form.capital} disabled={congelado} onChange={e=>actualizar('capital',e.target.value)}/>)}
             {label('Rendimiento recibido',<input className={campo} inputMode="decimal" value={form.rendimiento} disabled={congelado} onChange={e=>actualizar('rendimiento',e.target.value)}/>)}
           </div>
-        </div>:!esAnulacion&&label(esInversion?'Capital a invertir (MXN)':'Monto (MXN)',(esRetiro||esTraspaso)
-          ?<CampoMontoTesoreria name="tesoreria-monto" required valor={form.monto} disabled={congelado} onChange={v=>actualizar('monto',v)}/>
-          :<input className={campo} required inputMode="decimal" placeholder="0.00" value={form.monto} disabled={congelado} onChange={e=>actualizar('monto',e.target.value)}/>)}
+        </div>:!esAnulacion&&label(esInversion?'Capital a invertir (MXN)':'Monto (MXN)',<CampoMontoTesoreria name="tesoreria-monto" required valor={form.monto} disabled={congelado} onChange={v=>actualizar('monto',v)}/>)}
         {label(esAnulacion?'Motivo de anulación *':'Concepto *',<input className={campo} required maxLength={250} value={form.concepto} disabled={congelado} onChange={e=>actualizar('concepto',e.target.value)}/>)}
         {(esRetiro||esInversion||esRecuperacion)&&<>
           {label(esInversion?'Destino / institución *':esRetiro?'Beneficiario o proveedor *':'Quién devuelve los recursos',<input className={campo} required={esRetiro||esInversion} maxLength={200} disabled={congelado} value={form.beneficiario} onChange={e=>actualizar('beneficiario',e.target.value)}/>)}
@@ -249,6 +247,165 @@ function ModalOperacion({tipo,bolsa,operacion,saldos,inversiones,alCerrar,alGuar
         <button type="submit" disabled={guardando||(!incierto&&puedeDebitar&&total>saldo)} className={prim}>{guardando?'Registrando…':incierto?'Reintentar mismo registro':esAnulacion?'Confirmar anulación':'Confirmar movimiento'}</button>
       </footer>
     </form>
+  </div>;
+}
+
+// Visor de solo lectura. Las cifras vigentes se toman de la RPC de inversiones;
+// los datos documentales y los movimientos se enlazan por UUID, nunca por concepto.
+async function historialInversionesPorTipo(tipo,signal) {
+  const filas=[];
+  let offset=0,total=0;
+  do {
+    const r=await consultarHistorial({...filtrosVacios('inversiones'),tipo},offset,500,signal);
+    total=Number(r.total);
+    if(!r.movimientos.length){if(offset<total)throw new Error('El historial cambió durante la consulta. Actualiza el listado.');break;}
+    filas.push(...r.movimientos);
+    offset+=r.movimientos.length;
+  }while(offset<total);
+  if(new Set(filas.map(r=>r.id_asiento)).size!==filas.length)throw new Error('El historial cambió durante la consulta. Actualiza el listado.');
+  return filas;
+}
+
+function armarCatalogoInversiones(vigentes,originales,recuperaciones,anulaciones) {
+  const porId=new Map(vigentes.map(i=>[i.id,i]));
+  const porOriginal=new Map(originales.map(r=>[r.operacion_id,r]));
+  if(vigentes.some(i=>!porOriginal.has(i.id))||recuperaciones.some(r=>!porOriginal.has(r.referencia_id)))throw new Error('El historial de inversiones cambió. Actualiza el listado.');
+  const recPorId=new Map();
+  recuperaciones.forEach(r=>{
+    if(!recPorId.has(r.referencia_id))recPorId.set(r.referencia_id,[]);
+    recPorId.get(r.referencia_id).push(r);
+  });
+  const anulPorId=new Map();
+  anulaciones.forEach(r=>{
+    if(!anulPorId.has(r.referencia_id))anulPorId.set(r.referencia_id,[]);
+    anulPorId.get(r.referencia_id).push(r);
+  });
+  return originales.map(original=>{
+    const id=original.operacion_id;
+    const actual=porId.get(id);
+    const anulada=!!original.anulada;
+    if(!id||(!anulada&&!actual)||(anulada&&actual))throw new Error('El estado de una inversión cambió. Actualiza el listado.');
+    const rec=recPorId.get(id)||[];
+    const recVigentes=rec.filter(r=>!r.anulada);
+    const centavos=v=>Math.round(Number(v||0)*100);
+    if(anulada!==anulPorId.has(id)||rec.some(r=>!!r.anulada!==anulPorId.has(r.operacion_id))||
+      (anulada?recVigentes.length>0:centavos(sumar(recVigentes,'capital'))!==centavos(actual.capital_recuperado)||centavos(sumar(recVigentes,'rendimiento'))!==centavos(actual.rendimiento_recibido)))
+      throw new Error('Los movimientos cambiaron durante la consulta. Actualiza el listado.');
+    const rev=[...(anulPorId.get(id)||[]),...rec.flatMap(r=>anulPorId.get(r.operacion_id)||[])];
+    const movimientos=[...rec,...rev].sort((a,b)=>String(b.registrado_en||'').localeCompare(String(a.registrado_en||''))||String(b.folio).localeCompare(String(a.folio)));
+    const estado=anulada?'anulada':Number(actual.capital_pendiente)>0?'activa':'recuperada';
+    return {...original,id,estado,capital_original:anulada?Math.abs(Number(original.importe)):actual.capital_original,
+      capital_recuperado:anulada?0:actual.capital_recuperado,capital_pendiente:anulada?0:actual.capital_pendiente,
+      rendimiento_recibido:anulada?0:actual.rendimiento_recibido,movimientos};
+  });
+}
+
+const estadosInversion={activa:'Activa',recuperada:'Capital recuperado',anulada:'Anulada'};
+const claseEstadoInversion={activa:'bg-emerald-100 text-emerald-800',recuperada:'bg-blue-100 text-blue-800',anulada:'bg-red-100 text-red-800'};
+const normalizarBusquedaInversion=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const filtrarCatalogoInversiones=(catalogo,busqueda,estado)=>catalogo.filter(i=>
+  (!estado||i.estado===estado)&&normalizarBusquedaInversion([i.folio,i.concepto,i.beneficiario,i.referencia_pago].filter(Boolean).join(' ')).includes(normalizarBusquedaInversion(busqueda.trim())));
+
+function EstadoInversion({estado}) {
+  return <span className={'inline-block rounded-full px-2.5 py-1 text-xs font-semibold '+claseEstadoInversion[estado]}>{estadosInversion[estado]}</span>;
+}
+
+function ModalInversiones({alCerrar}) {
+  const [catalogo,setCatalogo]=useState([]);
+  const [cargando,setCargando]=useState(true);
+  const [error,setError]=useState('');
+  const [errorDocumento,setErrorDocumento]=useState('');
+  const [revision,setRevision]=useState(0);
+  const [busqueda,setBusqueda]=useState('');
+  const [estado,setEstado]=useState('');
+  const [pagina,setPagina]=useState(1);
+  const [detalleId,setDetalleId]=useState(null);
+  const panelRef=useRef(null);
+  useLayoutEffect(()=>{if(panelRef.current)panelRef.current.scrollTop=0;},[detalleId,pagina]);
+  const detalle=catalogo.find(i=>i.id===detalleId);
+  const filtradas=useMemo(()=>filtrarCatalogoInversiones(catalogo,busqueda,estado),[catalogo,busqueda,estado]);
+  const porPagina=10;
+  const maxPagina=Math.max(1,Math.ceil(filtradas.length/porPagina));
+  const paginaActual=Math.min(pagina,maxPagina);
+  useEffect(()=>{
+    let activo=true;const ctl=new AbortController();
+    setCargando(true);setError('');setCatalogo([]);setDetalleId(null);
+    Promise.all([consultarInversiones(ctl.signal),historialInversionesPorTipo('inversion',ctl.signal),
+      historialInversionesPorTipo('recuperacion',ctl.signal),historialInversionesPorTipo('anulacion',ctl.signal)])
+      .then(datos=>{if(activo)setCatalogo(armarCatalogoInversiones(...datos));})
+      .catch(e=>{if(activo)setError(e.message||'No se pudieron consultar las inversiones.');})
+      .finally(()=>{if(activo)setCargando(false);});
+    return()=>{activo=false;ctl.abort();};
+  },[revision]);
+  const cerrarDetalle=()=>{setDetalleId(null);setErrorDocumento('');};
+  const abrirDocumento=async path=>{
+    setErrorDocumento('');const ventana=window.open('about:blank','_blank');
+    if(!ventana){setErrorDocumento('Permite ventanas emergentes para abrir el comprobante.');return;}
+    ventana.opener=null;
+    try{ventana.location.href=await abrirComprobante(path);}catch(e){ventana.close();setErrorDocumento(e.message||'No se pudo abrir el comprobante.');}
+  };
+  const dato=(titulo,valor)=><div className="min-w-0"><dt className="text-xs text-slate-500">{titulo}</dt><dd className="text-sm font-medium text-slate-900 break-words mt-1">{valor||'—'}</dd></div>;
+  return <div className="fixed inset-0 bg-black/50 z-[70] flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="inversiones-titulo">
+    <section ref={panelRef} className="bg-white w-full max-w-6xl max-h-[92vh] rounded-2xl shadow-xl overflow-y-auto">
+      <header className="sticky top-0 bg-white border-b border-slate-200 p-4 md:p-5 flex flex-wrap justify-between items-center gap-3 z-10">
+        <div><h2 id="inversiones-titulo" className="text-xl font-bold text-slate-900">{detalle?'Detalle de inversión':'Inversiones registradas'}</h2>
+          {detalle&&<p className="text-sm text-slate-500 mt-1">{detalle.folio}</p>}</div>
+        <div className="flex flex-wrap gap-2">
+          {detalle?<button type="button" className={secund} onClick={cerrarDetalle}>Volver al listado</button>:<button type="button" className={secund} disabled={cargando} onClick={()=>{setPagina(1);setRevision(r=>r+1);}}>Actualizar</button>}
+          <button type="button" className={secund} onClick={alCerrar}>Cerrar</button>
+        </div>
+      </header>
+      {errorDocumento&&<p role="alert" className="m-4 text-sm text-red-700 bg-red-50 rounded-xl p-3">{errorDocumento}</p>}
+      {error?<div className="p-4 md:p-5"><p role="alert" className="text-sm text-red-700 bg-red-50 rounded-xl p-3">{error}</p></div>:cargando?<p className="p-8 text-center text-slate-500">Cargando inversiones…</p>:detalle?<div className="p-4 md:p-5 space-y-5">
+        <div className="flex flex-wrap justify-between items-start gap-2">
+          <div className="min-w-0"><h3 className="text-lg font-bold text-slate-900 break-words">{detalle.concepto}</h3><p className="text-sm text-slate-500 break-words">{detalle.beneficiario||'Sin destino registrado'}</p></div><EstadoInversion estado={detalle.estado}/>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {[['Capital original',detalle.capital_original,'bg-slate-50 text-slate-900'],['Capital recuperado',detalle.capital_recuperado,'bg-blue-50 text-blue-800'],['Capital pendiente',detalle.capital_pendiente,'bg-indigo-50 text-indigo-800'],['Rendimiento recibido',detalle.rendimiento_recibido,'bg-emerald-50 text-emerald-800']].map(([t,v,c])=><div key={t} className={'border border-slate-200 rounded-xl p-3 '+c}><p className="text-xs">{t}</p><p className="font-bold text-xl tabular-nums break-words mt-1">{moneda(v)}</p></div>)}
+        </div>
+        {detalle.estado==='anulada'&&<p className="text-sm text-red-800 bg-red-50 rounded-xl p-3">La inversión fue anulada. El capital original se conserva como referencia y no representa capital pendiente.</p>}
+        <div className="border border-slate-200 rounded-xl p-4">
+          <h3 className="font-bold text-slate-900 mb-3">Datos del registro</h3>
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {dato('Folio',detalle.folio)}{dato('Fecha',fechaCorta(detalle.fecha))}{dato('Destino / institución',detalle.beneficiario)}
+            {dato('Forma de pago',detalle.forma_pago)}{dato('Referencia bancaria',detalle.referencia_pago)}{dato('Responsable',detalle.responsable)}
+            {dato('Fecha y hora de registro',horaLocal(detalle.registrado_en))}{dato('Bolsa de origen','Inversiones')}
+            <div><dt className="text-xs text-slate-500">Comprobante</dt><dd className="mt-1">{detalle.comprobante?<button type="button" className="text-sm font-medium text-blue-700 hover:underline" onClick={()=>abrirDocumento(detalle.comprobante)}>Ver comprobante</button>:<span className="text-sm text-slate-500">Sin comprobante</span>}</dd></div>
+          </dl>
+        </div>
+        <div>
+          <h3 className="font-bold text-slate-900 mb-3">Recuperaciones y anulaciones</h3>
+          {!detalle.movimientos.length?<p className="text-sm text-slate-500 border rounded-xl p-4">No hay recuperaciones ni anulaciones registradas para esta inversión.</p>:<div className="border rounded-xl overflow-x-auto"><table className="w-full text-sm whitespace-nowrap text-left">
+            <thead className="bg-slate-50 text-slate-600"><tr>{['Fecha / folio','Movimiento / concepto','Capital','Rendimiento','Importe','Responsable','Comprobante'].map(t=><th scope="col" key={t} className="px-3 py-2">{t}</th>)}</tr></thead>
+            <tbody>{detalle.movimientos.map(r=><tr key={r.id_asiento} className="border-t border-slate-100">
+              <td className="p-3"><p>{fechaCorta(r.fecha)}</p><p className="text-xs text-slate-500">{r.folio}</p></td>
+              <td className="p-3 min-w-[180px] whitespace-normal"><p className="font-semibold">{r.tipo==='anulacion'?'Anulación':'Recuperación'}</p><p>{r.concepto}</p><p className="text-xs text-slate-500">{[r.beneficiario,r.forma_pago,r.referencia_pago].filter(Boolean).join(' · ')}</p>{r.anulada&&<span className="text-xs font-semibold text-red-700">Anulada</span>}</td>
+              <td className="p-3 tabular-nums">{moneda(r.capital)}</td><td className="p-3 tabular-nums">{moneda(r.rendimiento)}</td><td className={'p-3 font-semibold tabular-nums '+(Number(r.importe)<0?'text-red-700':'text-emerald-700')}>{moneda(r.importe)}</td>
+              <td className="p-3"><p>{r.responsable}</p><p className="text-xs text-slate-500">{horaLocal(r.registrado_en)}</p></td>
+              <td className="p-3">{r.comprobante?<button type="button" className="text-blue-700 hover:underline" onClick={()=>abrirDocumento(r.comprobante)}>Ver</button>:'—'}</td>
+            </tr>)}</tbody>
+          </table></div>}
+        </div>
+      </div>:<div className="p-4 md:p-5 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <div className="sm:col-span-2">{label('Buscar inversión',<input className={campo} value={busqueda} placeholder="Folio, concepto, destino o referencia…" onChange={e=>{setBusqueda(e.target.value);setPagina(1);}}/>)}</div>
+          {label('Estado',<select className={campo} value={estado} onChange={e=>{setEstado(e.target.value);setPagina(1);}}><option value="">Todas</option>{Object.entries(estadosInversion).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>)}
+        </div>
+        {!filtradas.length?<p className="text-sm text-slate-500 py-5 text-center">{catalogo.length?'No hay coincidencias para estos filtros.':'Sin inversiones registradas.'}</p>:<div className="border border-slate-200 rounded-xl overflow-x-auto"><table className="w-full text-sm text-left whitespace-nowrap">
+          <thead className="bg-slate-50 text-slate-600"><tr>{['Folio / fecha','Concepto / destino','Capital original','Capital pendiente','Rendimiento','Estado','Acciones'].map(t=><th scope="col" key={t} className="px-3 py-3">{t}</th>)}</tr></thead>
+          <tbody>{filtradas.slice((paginaActual-1)*porPagina,paginaActual*porPagina).map(i=><tr key={i.id} className="border-t border-slate-100 hover:bg-slate-50">
+            <td className="p-3"><p className="font-semibold">{i.folio}</p><p className="text-xs text-slate-500">{fechaCorta(i.fecha)}</p></td>
+            <td className="p-3 whitespace-normal min-w-[160px]"><p className="font-medium break-words">{i.concepto}</p><p className="text-xs text-slate-500 break-words">{i.beneficiario||'Sin destino registrado'}</p></td>
+            <td className="p-3 tabular-nums">{moneda(i.capital_original)}</td><td className="p-3 font-semibold tabular-nums">{moneda(i.capital_pendiente)}</td><td className="p-3 tabular-nums">{moneda(i.rendimiento_recibido)}</td><td className="p-3"><EstadoInversion estado={i.estado}/></td>
+            <td className="p-3"><button type="button" className={secund} onClick={()=>{setDetalleId(i.id);setErrorDocumento('');}}>Ver detalles</button></td>
+          </tr>)}</tbody>
+        </table></div>}
+        <footer className="flex flex-wrap justify-between items-center gap-2 text-sm text-slate-600">
+          <span>{filtradas.length.toLocaleString('es-MX')} de {catalogo.length.toLocaleString('es-MX')} inversiones · {porPagina} por página</span>
+          <div className="flex items-center gap-2"><button type="button" className={secund} disabled={paginaActual<=1} onClick={()=>setPagina(paginaActual-1)}>Anterior</button><span>{paginaActual} / {maxPagina}</span><button type="button" className={secund} disabled={paginaActual>=maxPagina} onClick={()=>setPagina(paginaActual+1)}>Siguiente</button></div>
+        </footer>
+      </div>}
+    </section>
   </div>;
 }
 
@@ -356,8 +513,8 @@ export default function TesoreriaModule({categoriaInicial=''}) {
     <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
       {BOLSAS.map(b=>{
         const s=saldos?.find(r=>r.categoria===b.id);
-        return <button type="button" key={b.id} onClick={()=>elegirBolsa(b.id)}
-          className={'text-left rounded-2xl border p-4 transition hover:shadow-md '+b.fondo+' '+b.borde+' '+b.texto+(filtros.categoria===b.id?' ring-2 ring-offset-2 ring-emerald-600':'')}>
+        const claseTarjeta='text-left rounded-2xl border p-4 transition hover:shadow-md '+b.fondo+' '+b.borde+' '+b.texto+(filtros.categoria===b.id?' ring-2 ring-offset-2 ring-emerald-600':'');
+        const contenido=<>
           <div className="flex justify-between gap-2 items-center"><h2 className="font-semibold">{b.nombre}</h2><span className="text-xl" aria-hidden="true">{b.icono}</span></div>
           <p className="text-xs mt-3">Saldo disponible</p><p className="text-2xl font-bold tabular-nums break-words">{loading?'…':moneda(s?.saldo)}</p>
           <div className="border-t border-current/20 mt-3 pt-3 space-y-1 text-xs">
@@ -367,7 +524,11 @@ export default function TesoreriaModule({categoriaInicial=''}) {
             {b.id==='inversiones'&&<div className="flex justify-between gap-2"><span>Capital invertido pendiente</span><b>{moneda(s?.capital_invertido)}</b></div>}
           </div>
           <p className="font-semibold text-xs mt-3">Ver movimientos →</p>
-        </button>;
+        </>;
+        return b.id==='inversiones'?<div key={b.id} className={claseTarjeta}>
+          <button type="button" onClick={()=>elegirBolsa(b.id)} className="w-full text-left">{contenido}</button>
+          <button type="button" onClick={()=>setVerInversiones(true)} className="mt-3 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100">Ver inversiones →</button>
+        </div>:<button type="button" key={b.id} onClick={()=>elegirBolsa(b.id)} className={claseTarjeta}>{contenido}</button>;
       })}
     </section>
     <section className="bg-white border border-slate-200 rounded-2xl p-4 md:p-5">
@@ -376,19 +537,10 @@ export default function TesoreriaModule({categoriaInicial=''}) {
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={!saldos||loading} className={secund} onClick={()=>abrir('inversion')}>+ Registrar inversión</button>
           <button type="button" disabled={!saldos||loading||!inversiones.length||!!inversionError} className={secund} onClick={()=>abrir('recuperacion')}>Registrar recuperación</button>
-          <button type="button" className={secund} onClick={()=>setVerInversiones(v=>!v)}>{verInversiones?'Ocultar':'Ver inversiones'} ({inversiones.length})</button>
+          <button type="button" className={secund} onClick={()=>setVerInversiones(true)}>Ver inversiones</button>
         </div>
       </div>
       {inversionError&&<p className="text-red-700 text-sm mt-2">No se pudieron consultar las inversiones. {inversionError}</p>}
-      {verInversiones&&<div className="overflow-x-auto mt-3">
-        {!inversiones.length?<p className="text-sm text-slate-500 py-4">Sin inversiones registradas.</p>:<table className="w-full text-sm text-left whitespace-nowrap">
-          <thead className="bg-slate-50 text-slate-600"><tr>{['Folio','Concepto','Fecha','Capital original','Capital pendiente','Rendimiento recibido','Estado'].map(t=><th key={t} className="px-3 py-2">{t}</th>)}</tr></thead>
-          <tbody>{inversiones.map(i=><tr key={i.id} className="border-b">
-            <td className="p-3 font-medium">{'INT-'+String(i.folio).padStart(8,'0')}</td><td className="p-3 whitespace-normal min-w-[160px]">{i.concepto}</td>
-            <td className="p-3">{fechaCorta(i.fecha)}</td><td className="p-3">{moneda(i.capital_original)}</td><td className="p-3 font-semibold">{moneda(i.capital_pendiente)}</td><td className="p-3">{moneda(i.rendimiento_recibido)}</td><td className="p-3">{Number(i.capital_pendiente)>0?'Activa':'Capital recuperado'}</td>
-          </tr>)}</tbody>
-        </table>}
-      </div>}
     </section>
     <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
       <div className="p-4 md:p-5 border-b flex flex-wrap justify-between gap-3 items-center">
@@ -436,6 +588,7 @@ export default function TesoreriaModule({categoriaInicial=''}) {
         <div className="flex items-center gap-2"><button type="button" disabled={pagina<=1||cargaHistorial} onClick={()=>setPagina(p=>p-1)} className={secund}>Anterior</button><span>{pagina} / {pagTotal}</span><button type="button" disabled={pagina>=pagTotal||cargaHistorial} onClick={()=>setPagina(p=>p+1)} className={secund}>Siguiente</button></div>
       </footer>
     </section>
+    {verInversiones&&<ModalInversiones alCerrar={()=>setVerInversiones(false)}/>}
     {modal&&saldos&&<ModalOperacion key={modal.tipo+String(modal.operacion?.operacion_id||'')} tipo={modal.tipo} bolsa={filtros.categoria} operacion={modal.operacion}
       saldos={saldos} inversiones={inversiones} alCerrar={()=>setModal(null)} alGuardar={exito}/>}
   </div>;
