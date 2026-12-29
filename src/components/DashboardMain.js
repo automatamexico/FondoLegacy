@@ -1,3 +1,4 @@
+import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabaseConfig';
@@ -410,8 +411,8 @@ function DetalleDashboard({tipo,filas,cerrar,irAlModulo,puedeIr}) {
                     <td className="p-3 text-slate-700 tabular-nums">{f.idSocio??'—'}</td>
                     <td className="p-3 font-medium text-slate-900 whitespace-normal min-w-[180px]">{f.nombre}</td>
                     {!esRenovacion && <td className="p-3">
-                      <span className="font-medium">#{f.prestamo??'—'}</span>
-                      {f.numeroPrestamo != null && <span className="block text-xs text-slate-500">Préstamo del socio: {f.numeroPrestamo}</span>}
+                      <span className="font-medium">#{numeroPrestamoVisible({numero_prestamo_socio:f.numeroPrestamo})}</span>
+                      <span className="block text-xs text-slate-500">ID interno {f.prestamo??'—'}</span>
                     </td>}
                     {!esActivo && !esRenovacion && <td className="p-3">{f.numeroPago??'—'}</td>}
                     <td className="p-3">{mostrarFecha(f.fecha)}</td>
@@ -538,7 +539,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       textColor: 'text-orange-800',
     },
     {
-     title: 'Total Prestado \\ Capital por Recuperar',
+      title: 'Total Prestado \\ Capital por Recuperar',
       value: formatCurrency(stats.montoTotalPrestado),
       icon: (
         <svg className="w-8 h-8 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
