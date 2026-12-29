@@ -1,3 +1,4 @@
+import ComprobantesIngresoPrestamo, { referenciaPrivada } from './ComprobantesIngresoPrestamo';
 import { ProtectedImage, ProtectedLink, ProtectedFrame } from './ProtectedAsset';
 import { supabase, authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/CentroDigitalModule.js
@@ -21,6 +22,55 @@ const headersSB = {
 };
 
 const BUCKET_FONDO = 'fondo-documentos';
+
+// Se normalizan tanto las referencias relativas como las URL históricas de
+// Storage. No se guardan URLs firmadas, no se hacen públicos los archivos.
+const BUCKETS_EXPEDIENTE = new Set(['fotos-socios', 'documentos-socios', 'avales-y-varios',
+  'documentos-identidad-socios', 'beneficiarios_fondo', 'documentos-prestamos',
+  'Fotos-Afiliados', 'Beneficiarios-Afore', 'fondo-documentos']);
+const referenciaExpediente = (valor, bucketOriginal = null) => {
+  if (typeof valor !== 'string' || !valor.trim()) return null;
+  let bucket = bucketOriginal, path = valor.trim();
+  try {
+    if (/^https?:\/\//i.test(path) || path.startsWith('/storage/v1/')) {
+      const u = new URL(path, SUPABASE_URL);
+      if (u.origin !== new URL(SUPABASE_URL).origin) return null;
+      const m = u.pathname.match(/^\/storage\/v1\/object\/(?:public|sign|authenticated)\/([^/]+)\/(.+)$/);
+      if (!m) return null;
+      bucket = decodeURIComponent(m[1]); path = decodeURIComponent(m[2]);
+    } else if (!bucketOriginal || /^[a-z]+:/i.test(path) || path.startsWith('/')) return null;
+    if (!BUCKETS_EXPEDIENTE.has(bucket) || !path || path.split('/').some(p => !p || p === '.' || p === '..') ||
+      path.includes('\\') || /[\x00-\x1f]/.test(path)) return null;
+    return { bucket, path, url: referenciaPrivada(bucket, path), key: bucket + ':' + path };
+  } catch (_) { return null; }
+};
+const normalizarExpediente = (datos) => {
+  const filas = new Map();
+  const foto = referenciaExpediente(datos.foto_url, 'fotos-socios');
+  datos.documentos.forEach((doc, i) => {
+    const ref = referenciaExpediente(doc.referencia, doc.bucket);
+    // Foto principal ya tiene su propia tarjeta.
+    if (foto && ref?.key === foto.key) return;
+    const key = ref?.key || 'no-localizable:' + i;
+    const prestamo = doc.id_prestamo != null
+      ? 'Préstamo #' + (doc.numero_prestamo_socio ?? doc.id_prestamo) + ' (ID ' + doc.id_prestamo + ')' : null;
+    const origen = [doc.origen, prestamo].filter(Boolean).join(' · ');
+    if (filas.has(key)) {
+      const previo = filas.get(key);
+      if (!previo.origenes.includes(origen)) previo.origenes.push(origen);
+      if (!previo.tipos.includes(doc.tipo_documento)) previo.tipos.push(doc.tipo_documento);
+      return;
+    }
+    const nombre = doc.nombre_documento || ref?.path.split('/').pop() || 'Documento';
+    filas.set(key, {
+      id_documento: key, nombre_documento: nombre, tipos: [doc.tipo_documento],
+      origenes: [origen], url_documento: ref?.url || '',
+      archivo_nombre: ref?.path.split('/').pop() || nombre,
+      fecha_subida: doc.fecha_subida, es_imagen: /\.(png|jpe?g|webp|gif)$/i.test(ref?.path || nombre)
+    });
+  });
+  return { foto: foto?.url || datos.foto_url || '', documentos: [...filas.values()] };
+};
 
 // Storage devuelve carpetas virtuales con id=null. Recorremos todos los
 // prefijos y sus páginas, conservando la ruta exacta de cada documento.
@@ -131,6 +181,9 @@ const CentroDigitalModule = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [selectedSocio, setSelectedSocio] = useState(null);
+  const selectedSocioRef = useRef(null);
+  const docsRequest = useRef(0);
+  const [docsConsultado, setDocsConsultado] = useState(false);
 
   // --- listado de documentos consultados de un socio (SECCIÓN EXISTENTE) ---
   const [docsLoading, setDocsLoading] = useState(false);
@@ -191,6 +244,10 @@ const [subiendoFotoCamara, setSubiendoFotoCamara] =
   const handleSearch = async (e) => {
     const term = e.target.value;
     setSearchTerm(term);
+    selectedSocioRef.current = null;
+    docsRequest.current++;
+    setDocsLoading(false);
+    setDocsConsultado(false);
     setSelectedSocio(null);
     setDocumentosSocio([]);
     setFotoUrlSocio('');
@@ -224,6 +281,10 @@ const [subiendoFotoCamara, setSubiendoFotoCamara] =
   };
 
   const handleSelectSocio = (socio) => {
+    selectedSocioRef.current = socio.id_socio;
+    docsRequest.current++;
+    setDocsLoading(false);
+    setDocsConsultado(false);
     setSelectedSocio(socio);
     setSearchTerm(`ID: ${socio.id_socio} — ${socio.nombre} ${socio.apellido_paterno} ${socio.apellido_materno}`);
     setSearchResults([]);
@@ -269,41 +330,29 @@ const cerrarPreview = () => {
   setPreviewTipo('');
 };
   
-  const consultarDocumentacion = async () => {
-    if (!selectedSocio) return;
+  const consultarDocumentacion = async (idSocioSolicitado) => {
+    // Eventos onClick no son identificadores de socio.
+    const id = typeof idSocioSolicitado === 'number' || typeof idSocioSolicitado === 'string'
+      ? idSocioSolicitado : selectedSocioRef.current;
+    if (id == null || String(id) !== String(selectedSocioRef.current)) return;
+    const actual = ++docsRequest.current;
     setDocsLoading(true);
     setDocsError('');
+    setDocsConsultado(false);
     setDocumentosSocio([]);
     setFotoUrlSocio('');
-
     try {
-      // Foto
-      const socioResp = await fetch(
-        `${SUPABASE_URL}/rest/v1/socios?id_socio=eq.${selectedSocio.id_socio}&select=foto_url`,
-        { headers: authHeaders }
-      );
-      if (!socioResp.ok) {
-        const e = await socioResp.json();
-        throw new Error(e.message || 'Error consultando socio');
-      }
-      const socioJson = await socioResp.json();
-      setFotoUrlSocio(socioJson?.[0]?.foto_url || '');
-
-      // Documentos
-      const resp = await fetch(
-        `${SUPABASE_URL}/rest/v1/documentos_socios?id_socio=eq.${selectedSocio.id_socio}&order=fecha_subida.desc&select=id_documento,tipo_documento,nombre_documento,url_documento,fecha_subida`,
-        { headers: authHeaders }
-      );
-      if (!resp.ok) {
-        const e = await resp.json();
-        throw new Error(e.message || 'Error consultando documentos');
-      }
-      const docs = await resp.json();
-      setDocumentosSocio(docs);
+      const { data, error } = await supabase.rpc('legacy_expediente_documental_socio', { p_id_socio: id });
+      if (error || !data || !Array.isArray(data.documentos)) throw new Error('No se pudo consultar el expediente documental completo. Intenta nuevamente.');
+      const resultado = normalizarExpediente(data);
+      if (actual !== docsRequest.current) return;
+      setFotoUrlSocio(resultado.foto);
+      setDocumentosSocio(resultado.documentos);
+      setDocsConsultado(true);
     } catch (err) {
-      setDocsError(err.message || 'Ocurrió un error al consultar la documentación.');
+      if (actual === docsRequest.current) setDocsError(err.message || 'Ocurrió un error al consultar la documentación.');
     } finally {
-      setDocsLoading(false);
+      if (actual === docsRequest.current) setDocsLoading(false);
     }
   };
 
@@ -361,7 +410,7 @@ const cerrarPreview = () => {
           const e = await patch.json().catch(() => ({}));
           throw new Error(`No se pudo actualizar la foto del socio: ${e.message || patch.statusText}`);
         }
-      setFotoUrlSocio(publicUrl);
+      if (String(selectedSocioRef.current) === String(selectedSocio.id_socio)) setFotoUrlSocio(publicUrl);
       } else {
         const ins = await fetch(`${SUPABASE_URL}/rest/v1/documentos_socios`, {
           method: 'POST',
@@ -378,7 +427,7 @@ const cerrarPreview = () => {
           const e = await ins.json().catch(() => ({}));
           throw new Error(`No se pudo registrar el documento: ${ins.status} ${e.message || ''}`);
         }
-        consultarDocumentacion();
+        await consultarDocumentacion(selectedSocio.id_socio);
       }
             return true;
   } catch (err) {
@@ -679,15 +728,15 @@ const manejarFotoCapturada = async (archivoFoto) => {
           {docsLoading && <p className="text-slate-600">Cargando documentos...</p>}
           {docsError && <p className="text-red-600">{docsError}</p>}
 
-          {!docsLoading && !docsError && !selectedSocio && (
+          {!docsLoading && !docsError && (!selectedSocio || !docsConsultado) && (
             <p className="text-slate-500">Selecciona un socio y pulsa “Consultar documentación del socio”.</p>
           )}
 
-          {!docsLoading && !docsError && selectedSocio && documentosSocio.length === 0 && !fotoUrlSocio && (
+          {!docsLoading && !docsError && selectedSocio && docsConsultado && documentosSocio.length === 0 && !fotoUrlSocio && (
             <p className="text-slate-500">Este socio aún no tiene documentos registrados.</p>
           )}
 
-          {!docsLoading && !docsError && (fotoUrlSocio || documentosSocio.length > 0) && (
+          {!docsLoading && !docsError && docsConsultado && (fotoUrlSocio || documentosSocio.length > 0) && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {/* Foto del socio */}
              {fotoUrlSocio && (
@@ -764,20 +813,15 @@ const manejarFotoCapturada = async (archivoFoto) => {
         </h4>
 
         <p className="text-xs text-slate-500 break-words mt-1">
-          Tipo:{' '}
-          <span className="uppercase">
-            {doc.tipo_documento}
-          </span>
-          {' • '}
-          Subido:{' '}
-          {formatFechaCorta(
-            doc.fecha_subida
-          )}
+          <span className="uppercase">{doc.tipos.join(' · ')}</span>
+          {doc.fecha_subida && <> {' • '} {formatFechaCorta(doc.fecha_subida)}</>}
         </p>
+        <p className="text-xs text-slate-600 break-words mt-1">{doc.origenes.join(' / ')}</p>
+        {!doc.url_documento && <p className="text-xs text-amber-700 mt-1">Referencia de archivo no válida o no localizable.</p>}
       </div>
     </div>
 
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+    {doc.url_documento && <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
       <button
         type="button"
         onClick={() =>
@@ -786,7 +830,7 @@ const manejarFotoCapturada = async (archivoFoto) => {
             nombre:
               doc.nombre_documento ||
               'Documento',
-            tipo: 'pdf',
+            tipo: doc.es_imagen ? 'imagen' : 'pdf',
           })
         }
         className="
@@ -819,9 +863,15 @@ const manejarFotoCapturada = async (archivoFoto) => {
       >
         Descargar
       </ProtectedLink>
-    </div>
+    </div>}
   </div>
 ))}
+            </div>
+          )}
+          {!docsLoading && !docsError && docsConsultado && selectedSocio && (
+            <div className="mt-4">
+              <ComprobantesIngresoPrestamo key={selectedSocio.id_socio} idSocio={selectedSocio.id_socio}
+                soloPendientes ocultarVacio onActualizado={() => consultarDocumentacion(selectedSocio.id_socio)} />
             </div>
           )}
         </div>
