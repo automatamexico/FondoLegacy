@@ -1925,8 +1925,9 @@ if (
 }
 
   if (!editingSocio) {
-    if (!montoAfiliacion || parseFloat(montoAfiliacion) <= 0) {
-      setErrorMonto('Debe registrar el pago de afiliación.');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(String(montoAfiliacion).trim()) ||
+        !Number.isFinite(Number(montoAfiliacion)) || Number(montoAfiliacion) <= 0) {
+      setErrorMonto('Debe registrar un pago de afiliación válido y mayor a cero (máximo dos decimales).');
       return;
     } else {
       setErrorMonto('');
@@ -2170,7 +2171,7 @@ socioId = socio.id_socio;
   
 
     } else {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/socios`, {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/legacy_alta_socio_con_afiliacion`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2179,6 +2180,8 @@ socioId = socio.id_socio;
           Prefer: 'return=representation',
         },
       body: JSON.stringify({
+  p_monto: String(montoAfiliacion).trim(),
+  p_socio: {
   ...newSocio,
   contrasena: "AUTH_MANAGED",
 
@@ -2283,9 +2286,13 @@ domicilio_pais:
 
   fecha_nacimiento:
     cleanDate(newSocio.fecha_nacimiento),
+  },
 }),
     });
-      if (!res.ok) throw new Error('Error creando socio');
+      if (!res.ok) {
+        const detalle = await res.json().catch(() => null);
+        throw new Error(detalle?.message || 'No se pudo registrar el socio y su pago de afiliación.');
+      }
 
 const inserted = await res.json();
 socio = inserted?.[0];
