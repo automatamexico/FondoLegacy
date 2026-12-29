@@ -1,3 +1,4 @@
+import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import SaldoPrestamo, { CAMPOS_PRESTAMO_SALDO, calcularSaldoActual, agruparSaldosPrestamos, leerFilasSaldoPrestamos, leerPrestamosSaldoSocio } from './SaldoPrestamo';
 import EstadoOrigenPago from './EstadoOrigenPago';
 import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, origenPago, nombreCuota, ordenarRealizados, pagoRealizado } from '../utils/foliosPagos';
@@ -155,7 +156,7 @@ async function consultarIdsPagos(tabla, campo, ids, select, signal) {
 }
 async function enriquecerTarjetaPagos(pagos, signal) {
   const prestamos = await consultarIdsPagos('prestamos','id_prestamo',pagos.map(p=>p.id_prestamo),
-    'id_prestamo,id_socio,monto_solicitado,numero_plazos,interes,tipo_plazo,estatus',signal);
+    'id_prestamo,id_socio,numero_prestamo_socio,monto_solicitado,numero_plazos,interes,tipo_plazo,estatus',signal);
   const prestamosMap = new Map(prestamos.map(p=>[String(p.id_prestamo),p]));
   const socios = await consultarIdsPagos('socios','id_socio',
     pagos.map(p=>p.id_socio ?? prestamosMap.get(String(p.id_prestamo))?.id_socio),
@@ -198,7 +199,7 @@ const DetalleTarjetaPagos = ({ tipo, filas, cargando, error, cerrar }) => {
                 <tbody>{filas.map(pago=>(
                   <tr key={pago.id_pago} className="border-b border-slate-100">
                     <td className="px-3 py-3"><p className="font-medium text-slate-900">{nombreSocioTarjeta(pago)}</p><p className="text-xs text-slate-500">Socio #{pago.id_socio ?? '—'}</p></td>
-                    <td className="px-3 py-3">#{pago.id_prestamo} / #{etiquetaPago(pago)}</td>
+                    <td className="px-3 py-3">#{numeroPrestamoVisible(pago.prestamo)} / #{etiquetaPago(pago)}</td>
                     <td className="px-3 py-3">{tarjeta.pagado
                       ? (pago.fecha_hora_pago ? fmtFechaHoraLarga(pago.fecha_hora_pago) : fmtLongDate(pago.fecha_pago))
                       : fmtLongDate(pago.fecha_programada)}</td>
@@ -695,8 +696,8 @@ const pagarDesdeVencidos = (pago) => {
     let valorB;
 
     if (ordenHistorial.campo === 'prestamo') {
-      valorA = Number(a.id_prestamo || 0);
-      valorB = Number(b.id_prestamo || 0);
+      valorA = Number(a.prestamo?.numero_prestamo_socio || 0);
+      valorB = Number(b.prestamo?.numero_prestamo_socio || 0);
     } else {
       valorA = new Date(
         a.fecha_hora_pago ||
@@ -957,7 +958,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                       onChange={() => setPrestamoSel(p)}
                     />
                     <span className="font-medium">
-                      Préstamo #{p.id_prestamo} — {fmtMoney(p.monto_solicitado)} — {p.tipo_plazo} — {p.numero_plazos} plazos — Tasa {p.interes}%
+                      Préstamo #{numeroPrestamoVisible(p)} — {fmtMoney(p.monto_solicitado)} — {p.tipo_plazo} — {p.numero_plazos} plazos — Tasa {p.interes}%
                     </span>
                     {/* === NUEVO: Leyenda si está liquidado === */}
                     {p.isLiquidado && (
@@ -1150,7 +1151,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                                       <p className="font-bold text-slate-900">
                                         #
                                         {
-                                          grupoPrestamo.id_prestamo
+                                          numeroPrestamoVisible(grupoPrestamo.prestamo)
                                         }
                                       </p>
 
@@ -1309,7 +1310,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                                                     </strong>{' '}
                                                     #
                                                     {
-                                                      pago.id_prestamo
+                                                      numeroPrestamoVisible(pago.prestamo)
                                                     }
                                                   </p>
 
@@ -1494,7 +1495,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                                                             <p className="font-medium text-slate-900">
                                                               #
                                                               {
-                                                                pago.id_prestamo
+                                                                numeroPrestamoVisible(pago.prestamo)
                                                               }
                                                             </p>
                                                           </div>
@@ -1533,7 +1534,7 @@ const pagosVencidosAgrupados = useMemo(() => {
           <div className="bg-white rounded-2xl w-full max-w-5xl shadow-xl">
             <div className="flex items-center justify-between p-4 border-b">
               <h3 className="text-lg font-semibold">
-                Pagos programados — Préstamo #{prestamoSel?.id_prestamo}
+                Pagos programados — Préstamo #{numeroPrestamoVisible(prestamoSel)}
               </h3>
               <button className="px-3 py-1 rounded-lg bg-slate-100" onClick={() => setShowPagoModal(false)}>Cerrar</button>
             </div>
@@ -1942,7 +1943,7 @@ const pagosVencidosAgrupados = useMemo(() => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {saldosHistorialSocio.map(p => (
                 <div key={p.id_prestamo} className="border border-slate-200 rounded-xl p-3">
-                  <p className="font-semibold text-slate-900">Préstamo #{p.id_prestamo} <span className="font-normal text-slate-500 text-sm">· Original {fmtMoney(p.monto_solicitado)}</span></p>
+                  <p className="font-semibold text-slate-900">Préstamo #{numeroPrestamoVisible(p)} <span className="font-normal text-slate-500 text-sm">· Original {fmtMoney(p.monto_solicitado)}</span></p>
                   <SaldoPrestamo saldo={p.saldoActual} compacto />
                 </div>
               ))}
@@ -2056,7 +2057,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                           </p>
 
                           <p className="font-bold text-slate-900">
-                            #{pago.id_prestamo}
+                            #{numeroPrestamoVisible(pago.prestamo)}
                           </p>
                         </div>
 
@@ -2235,7 +2236,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                           className={`border-b border-slate-100 ${esCompensacionPago(pago)?'bg-red-50':'hover:bg-slate-50'}`}
                         >
                           <td className="py-3 px-3 font-medium">
-                            #{pago.id_prestamo}
+                            #{numeroPrestamoVisible(pago.prestamo)}
                           </td>
 
                           <td className="py-3 px-3">
