@@ -1,4 +1,4 @@
-import ComprobantesIngresoPrestamo, { referenciaPrivada } from './ComprobantesIngresoPrestamo';
+import ComprobantesIngresoPrestamo, { referenciaPrivada, listarComprobantesIngreso } from './ComprobantesIngresoPrestamo';
 import { ProtectedImage, ProtectedLink, ProtectedFrame } from './ProtectedAsset';
 import { supabase, authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/CentroDigitalModule.js
@@ -44,14 +44,32 @@ const referenciaExpediente = (valor, bucketOriginal = null) => {
     return { bucket, path, url: referenciaPrivada(bucket, path), key: bucket + ':' + path };
   } catch (_) { return null; }
 };
-const normalizarExpediente = (datos) => {
+// Usar la misma fuente de comprobantes que la ficha de Socios, sin depender
+// únicamente de la consulta general. Un archivo adjunto prevalece como tarjeta
+// propia, y las referencias repetidas se agrupan por bucket y ruta.
+const comprobantesComoDocumentos = (registros, idSocio) => registros
+  .filter(r => r && r.adjunto === true && String(r.id_socio) === String(idSocio) &&
+    /^\d+$/.test(String(r.id_prestamo)) && Number(r.id_prestamo) > 0 &&
+    typeof r.ruta === 'string' && r.ruta.startsWith('prestamo_' + r.id_prestamo + '/comprobante_ingresos/'))
+  .map(r => ({
+    clave: 'ingreso:' + r.id_prestamo,
+    tipo_documento: 'Comprobante de ingresos' + (r.tipo ? ' · ' + r.tipo : ''),
+    nombre_documento: r.nombre_archivo || 'Comprobante de ingresos',
+    referencia: r.ruta, bucket: 'documentos-prestamos',
+    fecha_subida: r.registrado_en, origen: 'Préstamos',
+    id_prestamo: r.id_prestamo, numero_prestamo_socio: r.numero_prestamo_socio
+  }));
+
+const normalizarExpediente = (datos, comprobantes = [], idSocio = null) => {
   const filas = new Map();
   const foto = referenciaExpediente(datos.foto_url, 'fotos-socios');
-  datos.documentos.forEach((doc, i) => {
+  const ingresos = comprobantesComoDocumentos(comprobantes, idSocio);
+  [...ingresos, ...datos.documentos].forEach((doc, i) => {
     const ref = referenciaExpediente(doc.referencia, doc.bucket);
     // Foto principal ya tiene su propia tarjeta.
     if (foto && ref?.key === foto.key) return;
     const key = ref?.key || 'no-localizable:' + i;
+    const esIngreso = String(doc.clave || '').startsWith('ingreso:');
     const prestamo = doc.id_prestamo != null
       ? 'Préstamo #' + (doc.numero_prestamo_socio ?? doc.id_prestamo) + ' (ID ' + doc.id_prestamo + ')' : null;
     const origen = [doc.origen, prestamo].filter(Boolean).join(' · ');
@@ -59,6 +77,7 @@ const normalizarExpediente = (datos) => {
       const previo = filas.get(key);
       if (!previo.origenes.includes(origen)) previo.origenes.push(origen);
       if (!previo.tipos.includes(doc.tipo_documento)) previo.tipos.push(doc.tipo_documento);
+      previo.es_comprobante_ingreso = previo.es_comprobante_ingreso || esIngreso;
       return;
     }
     const nombre = doc.nombre_documento || ref?.path.split('/').pop() || 'Documento';
@@ -66,7 +85,8 @@ const normalizarExpediente = (datos) => {
       id_documento: key, nombre_documento: nombre, tipos: [doc.tipo_documento],
       origenes: [origen], url_documento: ref?.url || '',
       archivo_nombre: ref?.path.split('/').pop() || nombre,
-      fecha_subida: doc.fecha_subida, es_imagen: /\.(png|jpe?g|webp|gif)$/i.test(ref?.path || nombre)
+      fecha_subida: doc.fecha_subida, es_comprobante_ingreso: esIngreso,
+      es_imagen: /\.(png|jpe?g|webp|gif)$/i.test(ref?.path || nombre)
     });
   });
   return { foto: foto?.url || datos.foto_url || '', documentos: [...filas.values()] };
@@ -188,6 +208,7 @@ const CentroDigitalModule = () => {
   // --- listado de documentos consultados de un socio (SECCIÓN EXISTENTE) ---
   const [docsLoading, setDocsLoading] = useState(false);
   const [docsError, setDocsError] = useState('');
+  const [docsIngresosError, setDocsIngresosError] = useState('');
   const [documentosSocio, setDocumentosSocio] = useState([]);
   const [fotoUrlSocio, setFotoUrlSocio] = useState('');
 
@@ -252,6 +273,7 @@ const [subiendoFotoCamara, setSubiendoFotoCamara] =
     setDocumentosSocio([]);
     setFotoUrlSocio('');
     setDocsError('');
+    setDocsIngresosError('');
 
     if (!term || term.trim().length < 1) {
       setSearchResults([]);
@@ -291,6 +313,7 @@ const [subiendoFotoCamara, setSubiendoFotoCamara] =
     setDocumentosSocio([]);
     setFotoUrlSocio('');
     setDocsError('');
+    setDocsIngresosError('');
   };
 
 const abrirPreview = ({
@@ -338,14 +361,21 @@ const cerrarPreview = () => {
     const actual = ++docsRequest.current;
     setDocsLoading(true);
     setDocsError('');
+    setDocsIngresosError('');
     setDocsConsultado(false);
     setDocumentosSocio([]);
     setFotoUrlSocio('');
     try {
-      const { data, error } = await supabase.rpc('legacy_expediente_documental_socio', { p_id_socio: id });
+      const [{ data, error }, ingresos] = await Promise.all([
+        supabase.rpc('legacy_expediente_documental_socio', { p_id_socio: id }),
+        listarComprobantesIngreso({ idSocio: id, soloPendientes: false })
+          .then(registros => ({ registros, error: false }))
+          .catch(() => ({ registros: [], error: true }))
+      ]);
       if (error || !data || !Array.isArray(data.documentos)) throw new Error('No se pudo consultar el expediente documental completo. Intenta nuevamente.');
-      const resultado = normalizarExpediente(data);
+      const resultado = normalizarExpediente(data, ingresos.registros, id);
       if (actual !== docsRequest.current) return;
+      if (ingresos.error) setDocsIngresosError('No se pudo verificar el listado adicional de comprobantes de ingresos. Los documentos del expediente general siguen disponibles.');
       setFotoUrlSocio(resultado.foto);
       setDocumentosSocio(resultado.documentos);
       setDocsConsultado(true);
@@ -727,6 +757,11 @@ const manejarFotoCapturada = async (archivoFoto) => {
 
           {docsLoading && <p className="text-slate-600">Cargando documentos...</p>}
           {docsError && <p className="text-red-600">{docsError}</p>}
+          {!docsLoading && !docsError && docsIngresosError && (
+            <p className="text-sm text-amber-700" role="alert">{docsIngresosError}{' '}
+              <button type="button" onClick={consultarDocumentacion} className="underline">Reintentar</button>
+            </p>
+          )}
 
           {!docsLoading && !docsError && (!selectedSocio || !docsConsultado) && (
             <p className="text-slate-500">Selecciona un socio y pulsa “Consultar documentación del socio”.</p>
@@ -817,6 +852,9 @@ const manejarFotoCapturada = async (archivoFoto) => {
           {doc.fecha_subida && <> {' • '} {formatFechaCorta(doc.fecha_subida)}</>}
         </p>
         <p className="text-xs text-slate-600 break-words mt-1">{doc.origenes.join(' / ')}</p>
+        {doc.es_comprobante_ingreso && doc.url_documento && (
+          <span className="inline-block mt-2 text-xs font-medium rounded-full bg-emerald-100 text-emerald-800 px-2 py-1">Comprobante adjunto</span>
+        )}
         {!doc.url_documento && <p className="text-xs text-amber-700 mt-1">Referencia de archivo no válida o no localizable.</p>}
       </div>
     </div>
