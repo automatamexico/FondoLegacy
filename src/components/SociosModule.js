@@ -1,3 +1,4 @@
+import ComprobantesIngresoPrestamo, { listarComprobantesIngreso } from './ComprobantesIngresoPrestamo';
 import { localInitialsAvatar, ProtectedImage, ProtectedLink, ProtectedFrame } from './ProtectedAsset';
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase, authenticatedFetch as fetch, legacyAdminUser } from '../supabaseClient';
@@ -1059,6 +1060,19 @@ useEffect(() => {
 
 const bancosData = await bancosRes.json();
 
+    // Documentación de préstamo pendiente, sin consultar uno por uno ni truncar a 1000 filas.
+    let comprobantesPendientes = [], consultaComprobantesIncierta = false;
+    if (isAdmin) {
+      try { comprobantesPendientes = await listarComprobantesIngreso({ soloPendientes: true }); }
+      catch (_) { consultaComprobantesIncierta = true; }
+    }
+    const comprobantesMap = new Map();
+    comprobantesPendientes.forEach(c => {
+      const id = String(c.id_socio);
+      if (!comprobantesMap.has(id)) comprobantesMap.set(id, []);
+      comprobantesMap.get(id).push(c);
+    });
+
     // Crear mapas para localizar rápidamente la información
     const referenciasMap = new Map();
     refsData.forEach((item) => {
@@ -1148,14 +1162,29 @@ if (!String(banco.cuenta_clave || '').trim()) {
 }
       }
 
+      if (consultaComprobantesIncierta) faltantes.push('No se pudieron verificar los comprobantes de ingresos. Vuelve a consultar.');
+      const pendientesIngreso = comprobantesMap.get(idSocio) || [];
+      pendientesIngreso.forEach(c => {
+        faltantes.push('Comprobante de ingresos: ' + c.tipo + ' · Préstamo #' + (c.numero_prestamo_socio ?? c.id_prestamo) + ' (ID ' + c.id_prestamo + ')');
+      });
       return {
         ...socio,
+        comprobantes_ingreso_pendientes: pendientesIngreso,
         documentacion_completa: faltantes.length === 0,
         informacion_faltante: faltantes,
       };
     });
 
     setSociosList(sociosConEstado);
+    // Al adjuntar un comprobante desde la ventana de pendientes, actualizar
+    // el mismo socio y el filtro sin requerir que cierre/reabra el módulo.
+    setSocioConFaltantes(prev => prev ? sociosConEstado.find(item => String(item.id_socio) === String(prev.id_socio)) || prev : prev);
+    setSocioFicha(prev => {
+      if (!prev) return prev;
+      const actual = sociosConEstado.find(item => String(item.id_socio) === String(prev.id_socio));
+      return actual ? { ...prev, documentacion_completa: actual.documentacion_completa,
+        informacion_faltante: actual.informacion_faltante, comprobantes_ingreso_pendientes: actual.comprobantes_ingreso_pendientes } : prev;
+    });
   } catch (err) {
   console.error('ERROR CARGANDO SOCIOS:', err);
   setError(err.message);
@@ -5101,7 +5130,7 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
       </div>
 
       <p className="text-sm text-slate-600 mb-3">
-        Debe completar los siguientes datos:
+        {(socioConFaltantes.informacion_faltante || []).length ? 'Debe completar los siguientes datos:' : 'Ya no tiene información pendiente.'}
       </p>
 
       <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
@@ -5118,6 +5147,10 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
         </ul>
       </div>
 
+      {isAdmin && <div className="mt-4">
+        <ComprobantesIngresoPrestamo key={socioConFaltantes.id_socio} idSocio={socioConFaltantes.id_socio}
+          soloPendientes ocultarVacio onActualizado={() => fetchSocios(false)} />
+      </div>}
       <div className="flex flex-col md:flex-row justify-end gap-3 mt-5">
         <button
           type="button"
@@ -5199,6 +5232,10 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
                 <p className="text-slate-600">{socioFicha.email}</p>
               </div>
             </div>
+            {isAdmin && <div className="mb-4">
+              <ComprobantesIngresoPrestamo key={socioFicha.id_socio} idSocio={socioFicha.id_socio}
+                ocultarVacio onActualizado={() => fetchSocios(false)} />
+            </div>}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm md:text-base">
 
