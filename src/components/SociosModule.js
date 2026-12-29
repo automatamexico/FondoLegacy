@@ -1,6 +1,6 @@
-import ComprobantesIngresoPrestamo, { listarComprobantesIngreso } from './ComprobantesIngresoPrestamo';
+import ComprobantesIngresoPrestamo, { listarComprobantesIngreso, guardarComprobanteIngreso, SelectorComprobanteIngreso } from './ComprobantesIngresoPrestamo';
 import { localInitialsAvatar, ProtectedImage, ProtectedLink, ProtectedFrame } from './ProtectedAsset';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase, authenticatedFetch as fetch, legacyAdminUser } from '../supabaseClient';
 
 const SUPABASE_URL = 'https://ubfkhtkmlvutwdivmoff.supabase.co';
@@ -668,6 +668,194 @@ const FormularioReferencia = ({
     </>
   );
 };
+
+// Referido de la ficha: no inferir un "No" si un alta histórica no tiene registro.
+function ReferidoFichaSocio({ idSocio }) {
+  const [estado, setEstado] = useState({cargando:true, error:'', dato:null});
+  useEffect(() => {
+    let vigente = true;
+    (async () => {
+      try {
+        const { data, error } = await supabase.from('socios_referidos')
+          .select('fue_referido,nombre_referente').eq('id_socio',idSocio).maybeSingle();
+        if (error) throw error;
+        if (vigente) setEstado({cargando:false,error:'',dato:data});
+      } catch (_) {
+        if (vigente) setEstado({cargando:false,error:'No se pudo consultar el referido.',dato:null});
+      }
+    })();
+    return () => { vigente=false; };
+  }, [idSocio]);
+  if (estado.cargando) return <p className="text-sm text-slate-500 mt-1">Consultando referido…</p>;
+  if (estado.error) return <p className="text-sm text-red-700 mt-1" role="alert">{estado.error}</p>;
+  if (!estado.dato) return <p className="text-sm text-slate-500 mt-1"><strong>REFERIDO:</strong> SIN REGISTRO</p>;
+  if (!estado.dato.fue_referido) return <p className="text-sm font-semibold text-slate-700 mt-1">NO REFERIDO</p>;
+  return <p className="text-sm text-slate-700 mt-1 break-words"><strong>REFERIDO POR:</strong> {estado.dato.nombre_referente}</p>;
+}
+
+// El recibo de nómina pertenece al préstamo, no al formulario de datos del socio.
+const esFaltanteIngreso = dato => String(dato).startsWith('Comprobante de ingresos:') ||
+  String(dato).startsWith('No se pudieron verificar los comprobantes de ingresos.');
+const etiquetaFaltanteIngreso = c => 'Comprobante de ingresos: ' + c.tipo + ' · Préstamo #' +
+  (c.numero_prestamo_socio ?? c.id_prestamo) + ' (ID ' + c.id_prestamo + ')';
+const seleccionarPendientesIngreso = (filas,archivos,idPrestamo=null) => filas.filter(
+  r => !r.adjunto && archivos[String(r.id_prestamo)] && (idPrestamo===null || String(r.id_prestamo)===String(idPrestamo))
+);
+
+// Solo se utiliza en esta ventana. Reutiliza el mismo selector, almacenamiento
+// privado y RPC del expediente; el archivo se vincula al préstamo antes de
+// refrescar la lista. Otros módulos conservan su componente original.
+function InformacionPendienteSocio({ socio, isAdmin, puedeEditar, onCerrar, onEditar, onActualizado }) {
+  const [filas,setFilas] = useState([]);
+  const [archivos,setArchivos] = useState({});
+  const [cargando,setCargando] = useState(!!isAdmin);
+  const [ocupado,setOcupado] = useState(false);
+  const [errorConsulta,setErrorConsulta] = useState('');
+  const [errorGuardado,setErrorGuardado] = useState('');
+  const [aviso,setAviso] = useState('');
+  const bloqueado = useRef(false);
+  const secuencia = useRef(0);
+  const idSocio = socio.id_socio;
+  const recargar = useCallback(async () => {
+    if (!isAdmin) return;
+    const solicitud = ++secuencia.current;
+    setCargando(true); setErrorConsulta('');
+    try {
+      const pendientes = await listarComprobantesIngreso({idSocio,soloPendientes:true});
+      if (solicitud!==secuencia.current) return;
+      const propias = pendientes.filter(r=>String(r.id_socio)===String(idSocio) && !r.adjunto);
+      setFilas(propias);
+      const disponibles = new Set(propias.map(r=>String(r.id_prestamo)));
+      setArchivos(prev=>Object.fromEntries(Object.entries(prev).filter(([id])=>disponibles.has(id))));
+    } catch (err) {
+      if (solicitud===secuencia.current) setErrorConsulta(err.message || 'No se pudieron consultar los comprobantes.');
+    } finally {
+      if (solicitud===secuencia.current) setCargando(false);
+    }
+  },[idSocio,isAdmin]);
+  useEffect(() => {
+    void recargar();
+    return () => { secuencia.current++; };
+  },[recargar]);
+
+  const guardar = async (idPrestamo=null) => {
+    if (!isAdmin || bloqueado.current || cargando || errorConsulta) return;
+    const seleccionados = seleccionarPendientesIngreso(filas,archivos,idPrestamo);
+    if (!seleccionados.length) return;
+    bloqueado.current = true; setOcupado(true); setErrorGuardado(''); setAviso('');
+    const guardados=[], fallos=[];
+    try {
+      // Confirmar cada archivo con su propia clave de préstamo y socio.
+      // No recargar entre archivos, para no perder otras selecciones pendientes.
+      for (const r of seleccionados) {
+        const id = String(r.id_prestamo);
+        try {
+          await guardarComprobanteIngreso({file:archivos[id],idPrestamo:r.id_prestamo,idSocio});
+          guardados.push(id);
+        } catch (err) {
+          fallos.push('Préstamo #' + (r.numero_prestamo_socio ?? r.id_prestamo) + ' (ID ' + r.id_prestamo + '): ' +
+            (err.message || 'No se pudo adjuntar el comprobante.'));
+        }
+      }
+      if (guardados.length) {
+        const ids = new Set(guardados);
+        setArchivos(prev=>Object.fromEntries(Object.entries(prev).filter(([id])=>!ids.has(id))));
+        setFilas(prev=>prev.filter(r=>!ids.has(String(r.id_prestamo))));
+        setAviso(guardados.length===1?'Comprobante adjuntado correctamente.':guardados.length+' comprobantes adjuntados correctamente.');
+      }
+      if (fallos.length) setErrorGuardado(fallos.join(' '));
+      await recargar();
+      // Actualizar la insignia y el filtro de socios, sin navegar al formulario.
+      if (guardados.length && onActualizado) {
+        try { await onActualizado(); }
+        catch (_) { setAviso(prev=>prev+' No se pudo actualizar el listado de socios; vuelve a consultarlo.'); }
+      }
+    } finally { bloqueado.current=false; setOcupado(false); }
+  };
+
+  const datosFaltantes = (socio.informacion_faltante || []).filter(d=>!esFaltanteIngreso(d));
+  const faltantesIngreso = isAdmin
+    ? (cargando || errorConsulta ? (socio.informacion_faltante || []).filter(esFaltanteIngreso) : filas.map(etiquetaFaltanteIngreso))
+    : (socio.informacion_faltante || []).filter(esFaltanteIngreso);
+  const faltantes = [...datosFaltantes,...faltantesIngreso];
+  const seleccionados = seleccionarPendientesIngreso(filas,archivos);
+  const tieneArchivos = seleccionados.length>0;
+  const hayPendientesIngreso = isAdmin && (filas.length>0 || cargando || !!errorConsulta || faltantesIngreso.length>0);
+  const cerrar = () => { if (!bloqueado.current) onCerrar(); };
+  const editar = () => { if (!bloqueado.current && !tieneArchivos) onEditar(); };
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-[9999]">
+      <div role="dialog" aria-modal="true" aria-label="Información pendiente"
+        className="bg-white rounded-2xl shadow-xl p-5 md:p-6 max-w-md w-full max-h-[90vh] overflow-y-auto">
+        <div className="flex items-start justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
+              <svg className="w-7 h-7" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12.87 3.5a1 1 0 0 0-1.74 0L2.4 18.5A1 1 0 0 0 3.27 20h17.46a1 1 0 0 0 .87-1.5L12.87 3.5ZM12 8a1 1 0 0 1 1 1v4a1 1 0 1 1-2 0V9a1 1 0 0 1 1-1Zm0 9a1.25 1.25 0 1 1 0-2.5A1.25 1.25 0 0 1 12 17Z" />
+              </svg>
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Información pendiente</h3>
+              <p className="text-sm text-slate-600">{socio.nombre} {socio.apellido_paterno} {socio.apellido_materno}</p>
+            </div>
+          </div>
+          <button type="button" onClick={cerrar} disabled={ocupado} className="text-slate-500 hover:text-slate-800 text-xl disabled:opacity-50">✕</button>
+        </div>
+        <p className="text-sm text-slate-600 mb-3">
+          {cargando ? 'Consultando información pendiente…' : errorConsulta ? 'No se pudo verificar toda la información pendiente.' :
+            faltantes.length ? 'Debe completar los siguientes datos:' : 'Ya no tiene información pendiente.'}
+        </p>
+        {faltantes.length>0 && <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+          <ul className="space-y-2">{faltantes.map((dato)=><li key={dato} className="flex items-start gap-2 text-sm text-slate-800">
+            <span className="text-amber-500 font-bold">⚠</span><span>{dato}</span>
+          </li>)}</ul>
+        </div>}
+        {isAdmin && (hayPendientesIngreso || aviso || errorGuardado) && <div className="mt-4 space-y-2">
+          <p className="text-sm font-semibold text-slate-800">Comprobantes de ingresos pendientes</p>
+          {cargando && <p className="text-xs text-slate-500">Consultando comprobantes...</p>}
+          {errorConsulta && <p role="alert" className="text-xs text-red-700">{errorConsulta} <button type="button" onClick={recargar} disabled={ocupado} className="underline">Reintentar</button></p>}
+          {aviso && <p role="status" className="text-xs text-emerald-700">{aviso}</p>}
+          {errorGuardado && <p role="alert" className="text-xs text-red-700">{errorGuardado}</p>}
+          {!cargando && !errorConsulta && filas.map(r=>{
+            const id=String(r.id_prestamo);
+            const archivo=archivos[id] || null;
+            return <div key={id} className="rounded-xl p-3 border border-slate-200 bg-white space-y-2">
+              <div className="flex flex-wrap justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-800">{r.tipo}</p>
+                  <p className="text-xs text-slate-500">Préstamo #{r.numero_prestamo_socio ?? r.id_prestamo} · ID {r.id_prestamo}</p>
+                </div>
+                <span className="text-xs px-2 py-1 rounded-full font-medium self-start bg-amber-100 text-amber-800">Pendiente</span>
+              </div>
+              <SelectorComprobanteIngreso archivo={archivo} disabled={ocupado} onChange={file=>{
+                setArchivos(prev=>({...prev,[id]:file})); setErrorGuardado('');
+              }} />
+              <button type="button" disabled={!archivo || ocupado} onClick={()=>guardar(r.id_prestamo)}
+                className="px-3 py-2 text-sm font-medium bg-emerald-600 text-white rounded-lg disabled:opacity-50">
+                {ocupado?'Guardando…':'Adjuntar comprobante'}
+              </button>
+            </div>;
+          })}
+          {!cargando && !errorConsulta && filas.length>0 &&
+            <p className="text-xs text-slate-500">Selecciona el archivo y pulsa Adjuntar comprobante o Completar información para guardarlo en su préstamo.</p>}
+        </div>}
+        <div className="flex flex-wrap justify-end gap-3 mt-5">
+          <button type="button" onClick={cerrar} disabled={ocupado} className="w-full md:w-auto px-4 py-2 bg-slate-200 text-slate-800 rounded-xl font-medium disabled:opacity-50">Cerrar</button>
+          {puedeEditar && datosFaltantes.length>0 && <button type="button" onClick={editar} disabled={ocupado || tieneArchivos}
+            className="w-full md:w-auto px-4 py-2 bg-emerald-600 text-white rounded-xl font-medium hover:bg-emerald-700 disabled:opacity-50">
+            {hayPendientesIngreso?'Completar datos del socio':'Completar información'}
+          </button>}
+          {isAdmin && hayPendientesIngreso && <button type="button" onClick={()=>guardar()} disabled={ocupado || cargando || !!errorConsulta || !tieneArchivos}
+            className="w-full md:w-auto px-4 py-2 bg-emerald-600 text-white rounded-xl font-medium hover:bg-emerald-700 disabled:opacity-50">
+            {ocupado?'Guardando…':'Completar información'}
+          </button>}
+          {!isAdmin && puedeEditar && !datosFaltantes.length && faltantes.length>0 && <button type="button" onClick={editar}
+            className="w-full md:w-auto px-4 py-2 bg-emerald-600 text-white rounded-xl font-medium hover:bg-emerald-700">Completar información</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // Datos adicionales exclusivos del alta (no forman parte de la edición).
 const altaSocioVacia = () => ({
@@ -5249,89 +5437,15 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
 
 {/* MODAL INFORMACIÓN FALTANTE */}
 {socioConFaltantes && (
-  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-[9999]">
-    <div className="bg-white rounded-2xl shadow-xl p-5 md:p-6 max-w-md w-full max-h-[90vh] overflow-y-auto">
-      <div className="flex items-start justify-between gap-3 mb-4">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
-            <svg
-              className="w-7 h-7"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-            >
-              <path d="M12.87 3.5a1 1 0 0 0-1.74 0L2.4 18.5A1 1 0 0 0 3.27 20h17.46a1 1 0 0 0 .87-1.5L12.87 3.5ZM12 8a1 1 0 0 1 1 1v4a1 1 0 1 1-2 0V9a1 1 0 0 1 1-1Zm0 9a1.25 1.25 0 1 1 0-2.5A1.25 1.25 0 0 1 12 17Z" />
-            </svg>
-          </div>
-
-          <div>
-            <h3 className="text-lg font-bold text-slate-900">
-              Información pendiente
-            </h3>
-
-            <p className="text-sm text-slate-600">
-              {socioConFaltantes.nombre}{' '}
-              {socioConFaltantes.apellido_paterno}{' '}
-              {socioConFaltantes.apellido_materno}
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setSocioConFaltantes(null)}
-          className="text-slate-500 hover:text-slate-800 text-xl"
-        >
-          ✕
-        </button>
-      </div>
-
-      <p className="text-sm text-slate-600 mb-3">
-        {(socioConFaltantes.informacion_faltante || []).length ? 'Debe completar los siguientes datos:' : 'Ya no tiene información pendiente.'}
-      </p>
-
-      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
-        <ul className="space-y-2">
-         {(socioConFaltantes.informacion_faltante || []).map((dato) => (
-            <li
-              key={dato}
-              className="flex items-start gap-2 text-sm text-slate-800"
-            >
-              <span className="text-amber-500 font-bold">⚠</span>
-              <span>{dato}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      {isAdmin && <div className="mt-4">
-        <ComprobantesIngresoPrestamo key={socioConFaltantes.id_socio} idSocio={socioConFaltantes.id_socio}
-          soloPendientes ocultarVacio onActualizado={() => fetchSocios(false)} />
-      </div>}
-      <div className="flex flex-col md:flex-row justify-end gap-3 mt-5">
-        <button
-          type="button"
-          onClick={() => setSocioConFaltantes(null)}
-          className="w-full md:w-auto px-4 py-2 bg-slate-200 text-slate-800 rounded-xl font-medium"
-        >
-          Cerrar
-        </button>
-
-        {permisosSocios.puede_editar && (
-          <button
-            type="button"
-            onClick={() => {
-              const socio = socioConFaltantes;
-              setSocioConFaltantes(null);
-              handleEditClick(socio);
-            }}
-            className="w-full md:w-auto px-4 py-2 bg-emerald-600 text-white rounded-xl font-medium hover:bg-emerald-700"
-          >
-            Completar información
-          </button>
-        )}
-      </div>
-    </div>
-  </div>
+  <InformacionPendienteSocio key={socioConFaltantes.id_socio} socio={socioConFaltantes}
+    isAdmin={isAdmin} puedeEditar={permisosSocios.puede_editar}
+    onCerrar={()=>setSocioConFaltantes(null)}
+    onEditar={()=>{
+      const socio = socioConFaltantes;
+      setSocioConFaltantes(null);
+      handleEditClick(socio);
+    }}
+    onActualizado={()=>fetchSocios(false)} />
 )}
 
       {/* Modal confirmar eliminación */}
@@ -5386,6 +5500,7 @@ const pais = textoMayusculas(bancoPersonalizado.pais);
                   {socioFicha.nombre} {socioFicha.apellido_paterno} {socioFicha.apellido_materno}
                 </h3>
                 <p className="text-slate-600">{socioFicha.email}</p>
+                {isAdmin && <ReferidoFichaSocio key={socioFicha.id_socio} idSocio={socioFicha.id_socio} />}
               </div>
             </div>
             {isAdmin && <div className="mb-4">
