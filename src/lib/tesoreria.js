@@ -7,8 +7,9 @@ export const BOLSAS = [
   {id:'sueldos',nombre:'Sueldos',icono:'▣',fondo:'bg-emerald-50',texto:'text-emerald-800',borde:'border-emerald-200'},
   {id:'afiliaciones',nombre:'Afiliaciones',icono:'▰',fondo:'bg-sky-50',texto:'text-sky-800',borde:'border-sky-200',cobro:true},
   {id:'multas_hoja',nombre:'Multas por hoja',icono:'▧',fondo:'bg-amber-50',texto:'text-amber-800',borde:'border-amber-200',cobro:true},
+  {id:'moras',nombre:'Moras',icono:'⏰',fondo:'bg-violet-50',texto:'text-violet-800',borde:'border-violet-200',cobro:true},
 ];
-export const TIPOS = {distribucion:'Distribución de intereses',cobro_afiliacion:'Pago de afiliación',cobro_multa:'Pago de multa por hoja',retiro:'Retiro',traspaso:'Traspaso',
+export const TIPOS = {distribucion:'Distribución de intereses',cobro_afiliacion:'Pago de afiliación',cobro_multa:'Pago de multa por hoja',cobro_mora:'Cobro de mora',reversion_mora:'Anulación de cobro de mora',retiro:'Retiro',traspaso:'Traspaso',
   inversion:'Capital invertido',recuperacion:'Recuperación / rendimiento',anulacion:'Anulación'};
 export const nombreBolsa = id => BOLSAS.find(b=>b.id===id)?.nombre || '—';
 const fmt = new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'});
@@ -25,7 +26,7 @@ const rpc = async (nombre,args={},signal) => {
 export async function consultarSaldos(signal) {
   const data=await rpc('legacy_tesoreria_resumen',{},signal);
   if(!Array.isArray(data) || BOLSAS.some(b=>!data.some(v=>v.categoria===b.id && v.saldo!=null && Number.isFinite(Number(v.saldo)))))
-    throw new Error('No se pudo verificar el saldo de las seis bolsas.');
+    throw new Error('No se pudo verificar el saldo de las bolsas.');
   return data;
 }
 export async function consultarHistorial(filtros,offset=0,limite=20,signal) {
