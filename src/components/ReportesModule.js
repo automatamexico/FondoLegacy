@@ -1,3 +1,4 @@
+import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, origenConFolio, origenPago, resumenCompensaciones, sinMovimientoComp, fechaMovimientoPago, conciliarPrestamo, pagoRealizado, cuotaPendiente, sumaMoneda } from '../utils/foliosPagos';
 import { authenticatedFetch as fetch } from '../supabaseClient';
 // src/components/ReportesModule.js
@@ -246,7 +247,7 @@ export default function ReportesModule() {
           continue;
         }
 
-        if(!prest.eliminado&&['activo','liquidado'].includes(String(prest.estatus).toLowerCase())&&conciliarPrestamo(prest,pagosDeEste.filter(pagoRealizado),pagosDeEste.filter(cuotaPendiente)).estado!=='ok') throw new Error('Préstamo #'+prestamoId+' pendiente de conciliación.');
+        if(!prest.eliminado&&['activo','liquidado'].includes(String(prest.estatus).toLowerCase())&&conciliarPrestamo(prest,pagosDeEste.filter(pagoRealizado),pagosDeEste.filter(cuotaPendiente)).estado!=='ok') throw new Error('Préstamo #'+numeroPrestamoVisible(prest)+' pendiente de conciliación.');
         pagosDeEste.forEach((pg) => {
           const abonoCap = Number(pg.capital_pagado || 0);
           const montoPagado = Number(pg.monto_pagado || 0);
@@ -366,7 +367,8 @@ export default function ReportesModule() {
 
       sheet.getCell('A3').value = `Fecha Préstamo ${fechaLargaExcel(fechaPrestamo)}`;
       sheet.getCell('G3').value = `Monto Solicitado: ${fmtMoney(montoSolicitado)}`;
-      sheet.getCell('A4').value = `NOMBRE: ${nombreCompleto}      No. Socio ${selectedSocio.id_socio}`;
+      sheet.getCell('A4').value = `NOMBRE: ${nombreCompleto}      No. Socio ${selectedSocio.id_socio}      Préstamo #${numeroPrestamoVisible(prestamo)}`;
+      sheet.getCell('A4').alignment={...sheet.getCell('A4').alignment,shrinkToFit:true};
       sheet.getColumn(9).width=34;
       sheet.getCell('I6').value='ORIGEN / FOLIO';
       sheet.getCell('I6').style=clonarEstilo(sheet.getCell('G6').style);
@@ -524,7 +526,7 @@ export default function ReportesModule() {
     setSocioPdf(s);
     setTermPdf(`ID: ${s.id_socio} — ${s.nombre} ${s.apellido_paterno} ${s.apellido_materno}`);
     setSugPdf([]);
-    const prs = await fetchJSON(`/rest/v1/prestamos?id_socio=eq.${s.id_socio}&select=id_prestamo,id_socio,monto_solicitado,numero_plazos,interes,tipo_plazo,fecha_solicitud,estatus&order=id_prestamo.desc`).catch(() => []);
+    const prs = await fetchJSON(`/rest/v1/prestamos?id_socio=eq.${s.id_socio}&select=id_prestamo,id_socio,numero_prestamo_socio,monto_solicitado,numero_plazos,interes,tipo_plazo,fecha_solicitud,estatus&order=id_prestamo.desc`).catch(() => []);
     setPrestamosPdf(prs || []);
     setPrestamoSelPdf(null);
     setPagosPdf([]);
@@ -613,7 +615,7 @@ export default function ReportesModule() {
 
     const p = prestamoSelPdf;
     doc.setFont('helvetica','normal'); doc.setFontSize(11); doc.setTextColor(gray);
-    doc.text(`Préstamo #${p.id_prestamo} — Estatus: ${String(p.estatus || '').toUpperCase()}`, 30, y); y += 16;
+    doc.text(`Préstamo #${numeroPrestamoVisible(p)} — Estatus: ${String(p.estatus || '').toUpperCase()}`, 30, y); y += 16;
     // Fecha con formato corto
     doc.text(`Fecha de solicitud: ${p.fecha_solicitud ? fmtFechaCorta(p.fecha_solicitud) : ''}`, 30, y); y += 16;
     doc.text(`Monto solicitado: ${fmtMoney(p.monto_solicitado)}  ·  Plazo: ${p.numero_plazos} ${p.tipo_plazo || 'plazos'}  ·  Interés: ${p.interes}%`, 30, y); y += 24;
@@ -687,7 +689,7 @@ export default function ReportesModule() {
     const hoy = new Date();
     doc.text(`Generado el ${fmtFechaCorta(hoy)} · ${ymd(hoy)}`, 30, 820);
 
-    doc.save(`Corrida_Socio_${socioPdf.id_socio}_Prestamo_${p.id_prestamo}.pdf`);
+    doc.save(`Corrida_Socio_${socioPdf.id_socio}_Prestamo_${numeroPrestamoVisible(p)}.pdf`);
   };
 
   // ========= RENDER =========
@@ -839,7 +841,7 @@ export default function ReportesModule() {
                     <option value="">Selecciona un préstamo</option>
                     {prestamosControl.map((p) => (
                       <option key={p.id_prestamo} value={p.id_prestamo}>
-                        Préstamo #{p.id_prestamo} · {fmtMoney(p.monto_solicitado ?? p.monto_prestamo)} · {p.estatus || 'sin estatus'}
+                        Préstamo #{numeroPrestamoVisible(p)} · {fmtMoney(p.monto_solicitado ?? p.monto_prestamo)} · {p.estatus || 'sin estatus'}
                       </option>
                     ))}
                   </select>
@@ -956,7 +958,7 @@ export default function ReportesModule() {
                           onChange={() => { setPrestamoSelPdf(p); cargarPagosPdf(p.id_prestamo); }}
                         />
                         <span className="font-medium">
-                          #{p.id_prestamo} — {fmtMoney(p.monto_solicitado)} · {p.numero_plazos} {p.tipo_plazo || 'plazos'} · {p.interes}% · {p.estatus}
+                          #{numeroPrestamoVisible(p)} — {fmtMoney(p.monto_solicitado)} · {p.numero_plazos} {p.tipo_plazo || 'plazos'} · {p.interes}% · {p.estatus}
                         </span>
                       </div>
                       <span className="text-xs text-slate-500">
