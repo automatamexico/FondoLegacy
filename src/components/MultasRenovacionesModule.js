@@ -50,8 +50,15 @@ const cents = valor => {
 };
 
 const CAMPOS_SOCIOS='id_socio,nombre,apellido_paterno,apellido_materno,miembro_desde,estatus';
-const CAMPOS_AF='id_afiliacion,id_socio,fecha_hora,estatus,monto_afiliacion_papeleria,afiliacion_papeleria,periodo_renovacion';
-const CAMPOS_MULTAS='id_multa,id_socio,fecha_hora,monto_multa_hoja,multa_hoja';
+// Las instalaciones de Legacy tienen variantes en los campos históricos.
+// Consultar las columnas existentes (como los módulos de cobros por socio)
+// sin exigir campos opcionales que pueden no existir en PostgREST.
+const CAMPOS_AF='*';
+const CAMPOS_MULTAS='*';
+const CAMPOS_COBRO_REQUERIDOS={
+  pago_afiliaciones:['id_afiliacion','id_socio','fecha_hora','monto_afiliacion_papeleria'],
+  pago_multas:['id_multa','id_socio','fecha_hora','monto_multa_hoja'],
+};
 const headers={apikey:SUPABASE_ANON_KEY};
 
 // Paginar por PK hasta el final, sin depender del máximo de filas de PostgREST.
@@ -63,13 +70,24 @@ async function leerTodo(tabla,pk,campos,signal,filtros={}) {
     if (ultimo!==null) params.set(pk,'gt.'+ultimo);
     const r=await fetch(SUPABASE_URL+'/rest/v1/'+tabla+'?'+params,{headers,cache:'no-store',signal});
     if (!r.ok) {
-      let codigo='';
-      try { const e=await r.json(); if (/^[A-Z0-9]+$/.test(e?.code || '')) codigo=' · '+e.code; } catch (_) {}
-      throw new Error('No se pudo consultar '+tabla+' (HTTP '+r.status+codigo+').');
+      let codigo='',columna='';
+      try {
+        const e=await r.json();
+        if (/^[A-Z0-9]+$/.test(e?.code || '')) codigo=' · '+e.code;
+        if (e?.code==='42703') {
+          const m=String(e.message || '').match(/column\s+((?:["']?[a-zA-Z_][a-zA-Z0-9_]*["']?\.)*["']?[a-zA-Z_][a-zA-Z0-9_]*["']?)\s+does not exist/i);
+          if (m) columna=' · Columna: '+m[1].replace(/["']/g,'');
+        }
+      } catch (_) {}
+      throw new Error('No se pudo consultar '+tabla+' (HTTP '+r.status+codigo+columna+').');
     }
     const bloque=await r.json();
     if (!Array.isArray(bloque)) throw new Error('Respuesta inválida de '+tabla+'.');
     if (!bloque.length) return filas;
+    // No permitir que un campo de importe ausente se interprete como cero.
+    const requeridos=CAMPOS_COBRO_REQUERIDOS[tabla] || [];
+    if (bloque.some(f=>requeridos.some(c=>!Object.prototype.hasOwnProperty.call(f,c))))
+      throw new Error('La estructura de '+tabla+' no contiene los campos de cobro requeridos. Revisa el esquema en Supabase.');
     const siguiente=bloque[bloque.length-1]?.[pk];
     if (siguiente==null || String(siguiente)===String(ultimo)) throw new Error('No se pudo completar la consulta de '+tabla+'.');
     filas.push(...bloque);
