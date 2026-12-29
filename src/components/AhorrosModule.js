@@ -346,6 +346,14 @@ const textoVigenciaAfiliacion = (vigencia) => {
 };
 const formatoFechaAfiliacion = (iso) => iso.split('-').reverse().join('/');
 
+// La forma de pago describe únicamente aportaciones de ahorro.
+const formasPagoAhorro = ['Efectivo', 'Transferencia'];
+const formaPagoAhorroValida = (valor) => formasPagoAhorro.includes(valor);
+const textoFormaPagoAhorro = (ahorro) =>
+  ahorro.compensacion_id || ahorro.es_retiro || Number(ahorro.ahorro_aportado) < 0
+    ? 'No aplica'
+    : formaPagoAhorroValida(ahorro.forma_pago) ? ahorro.forma_pago : 'Sin registrar';
+
 const AhorrosModule = ({ idSocio: propIdSocio }) => {
   const [ahorrosList, setAhorrosList] = useState([]);
   const [sociosList, setSociosList] = useState([]);
@@ -359,6 +367,7 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
  const [newAhorro, setNewAhorro] = useState({
   id_socio: '',
   ahorro_aportado: '',
+  forma_pago: '',
   multa_hoja_monto: '',
   afiliacion_papeleria_monto: '',
   fecha: obtenerFechaLocal()
@@ -454,7 +463,7 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
 
   const abrirRegistroAhorro = () => {
     setPagarAfiliacion(false);
-    setNewAhorro(prev => ({ ...prev, afiliacion_papeleria_monto: '' }));
+    setNewAhorro(prev => ({ ...prev, afiliacion_papeleria_monto: '', forma_pago: '' }));
     setShowAddAhorroModal(true);
   };
 
@@ -582,7 +591,7 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
     setError(null);
     setToastMessage('');
 
-    const { id_socio, ahorro_aportado, multa_hoja_monto, afiliacion_papeleria_monto } = newAhorro;
+    const { id_socio, ahorro_aportado, forma_pago, multa_hoja_monto, afiliacion_papeleria_monto } = newAhorro;
 
     if (!id_socio) {
       setError('Debe seleccionar un socio.');
@@ -591,6 +600,12 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
     }
     if (parseFloat(ahorro_aportado) <= 0 || isNaN(parseFloat(ahorro_aportado))) {
       setError('El "Ahorro aportado" debe ser un número mayor a cero.');
+      setLoading(false);
+      return;
+    }
+
+    if (!formaPagoAhorroValida(forma_pago)) {
+      setError('Selecciona si el ahorro se recibió en efectivo o por transferencia.');
       setLoading(false);
       return;
     }
@@ -630,6 +645,7 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
       const ahorroData = {
         id_socio: id_socio,
         ahorro_aportado: parseFloat(ahorro_aportado),
+        forma_pago: forma_pago,
         fecha: fecha,
         fecha_hora: fecha_hora
       };
@@ -719,6 +735,7 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
      setNewAhorro({
   id_socio: '',
   ahorro_aportado: '',
+  forma_pago: '',
   multa_hoja_monto: '',
   afiliacion_papeleria_monto: '',
   fecha: obtenerFechaLocal()
@@ -1143,6 +1160,16 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
         </div>
 
         <div>
+          <label htmlFor="forma-pago-nuevo-ahorro" className="block text-sm font-medium text-slate-700 mb-1">Forma de pago *</label>
+          <select id="forma-pago-nuevo-ahorro" name="forma_pago" value={newAhorro.forma_pago}
+            onChange={handleAddInputChange} required disabled={loading}
+            className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="">Seleccione la forma de pago</option>
+            {formasPagoAhorro.map(forma => <option key={forma} value={forma}>{forma}</option>)}
+          </select>
+        </div>
+
+        <div>
           <label className="block text-sm font-medium text-slate-700 mb-1">Fecha</label>
 
           <div className="flex gap-2">
@@ -1250,6 +1277,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                   <tr className="border-b border-slate-200">
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">ID Ahorro</th>
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Monto</th>
+                    <th className="text-left py-2 px-3 font-semibold text-slate-700">Forma de pago</th>
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Fecha</th>
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Hora</th>
                   </tr>
@@ -1263,6 +1291,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                       <tr key={ahorro.id_ahorro} className="border-b border-slate-100">
                         <td className="py-2 px-3 text-slate-700">{ahorro.id_ahorro}</td>
                         <td className={`py-2 px-3 font-bold ${montoColorClass}`}>{montoDisplay}{ahorro.compensacion_id&&<p className="text-xs font-normal text-slate-600">Compensación de ahorro a deuda</p>}</td>
+                        <td className="py-2 px-3 text-slate-700">{textoFormaPagoAhorro(ahorro)}</td>
                         <td className="py-2 px-3 text-slate-700">{fecha}</td>
                         <td className="py-2 px-3 text-slate-700">{hora}</td>
                       </tr>
