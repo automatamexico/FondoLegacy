@@ -747,7 +747,6 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
           console.error("Error al registrar multa:", errorData);
         } else {
           console.log("Multa registrada exitosamente:", multaData);
-          alert("Multa registrada exitosamente (solo para prueba)");
         }
       }
 
