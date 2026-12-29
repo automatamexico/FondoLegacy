@@ -1,3 +1,4 @@
+import { abrirVistaCorridaPrestamo } from '../utils/previewControlPrestamo';
 import SaldoPrestamo, { CAMPOS_PRESTAMO_SALDO, calcularSaldoActual, agruparSaldosPrestamos, leerFilasSaldoPrestamos, leerPrestamosSaldoSocio } from './SaldoPrestamo';
 import EstadoOrigenPago from './EstadoOrigenPago';
 import { cargarFoliosPagos, leerPagosCompletos, esCompensacionPago, nombreCuota } from '../utils/foliosPagos';
@@ -627,6 +628,9 @@ const PrestamosModule = ({ idSocio }) => {
   const [showAddPrestamoModal, setShowAddPrestamoModal] = useState(false);
   const [showConfirmPrestamoModal, setShowConfirmPrestamoModal] = useState(false);
   const [tasaConfirmada, setTasaConfirmada] = useState(null);
+  const terminosConfirmadosRef = useRef(null);
+  const [previsualizandoCorrida, setPrevisualizandoCorrida] = useState(false);
+  const [errorVistaCorrida, setErrorVistaCorrida] = useState('');
   const [toastMessage, setToastMessage] = useState('');
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -2428,6 +2432,8 @@ const subirDocumentoPrestamo = async ({
   const resetNuevoPrestamo = () => {
     setShowConfirmPrestamoModal(false);
     setTasaConfirmada(null);
+    terminosConfirmadosRef.current = null;
+    setErrorVistaCorrida('');
     cargaPrestamoAnteriorRef.current += 1;
     setCargandoDatosPrevios(false);
     setPrestamoBaseAnterior(null);
@@ -3170,8 +3176,36 @@ const cargarDatosPrestamoAnterior = async (idSocioSeleccionado) => {
   }
 };
   
+ const terminosCorridaAlta = (puntos) => ({
+    p_id_socio:Number(newPrestamo.id_socio),
+    p_capital:Number(newPrestamo.monto_solicitado),
+    p_tasa_periodo:puntos/100,
+    p_plazos:Number(newPrestamo.numero_plazos),
+    p_tipo_plazo:newPrestamo.tipo_plazo,
+    p_fecha:toISODate(newPrestamo.fecha_solicitud)
+  });
+
+ const previsualizarCorridaAlta = async () => {
+    if (previsualizandoCorrida || submitting || !terminosConfirmadosRef.current) return;
+    const puntos=tasaPuntosBase(newPrestamo.interes);
+    if (puntos===null || tasaConfirmada!==puntos ||
+        JSON.stringify(terminosConfirmadosRef.current)!==JSON.stringify(terminosCorridaAlta(puntos))) {
+      setErrorVistaCorrida('Los términos cambiaron. Vuelve a revisar el formulario.');
+      return;
+    }
+    setErrorVistaCorrida('');
+    setPrevisualizandoCorrida(true);
+    try {
+      await abrirVistaCorridaPrestamo(terminosConfirmadosRef.current);
+    } catch(err) {
+      setErrorVistaCorrida(err.message || 'No se pudo generar la corrida. No se registró ningún préstamo.');
+    } finally {
+      setPrevisualizandoCorrida(false);
+    }
+  };
+
  const handleCreatePrestamo = async (confirmado = false) => {
-    if (submitting || cargandoDatosPrevios) return;
+    if (submitting || cargandoDatosPrevios || previsualizandoCorrida) return;
     if (!newPrestamo.id_socio) return alert('Selecciona un socio.');
     if (!newPrestamo.tipo_fuente_ingreso) {
   return alert(
@@ -3482,6 +3516,8 @@ if (Object.keys(erroresArchivos).length > 0) {
 // Solo el botón de confirmación explícita puede autorizar el alta.
 // React entrega un evento al onClick; un objeto no equivale a true.
 if (confirmado !== true) {
+  terminosConfirmadosRef.current = terminosCorridaAlta(puntosTasaCapturada);
+  setErrorVistaCorrida('');
   setTasaConfirmada(puntosTasaCapturada);
   setShowConfirmPrestamoModal(true);
   return;
@@ -3490,8 +3526,16 @@ if (confirmado !== true) {
 if (tasaConfirmada !== puntosTasaCapturada) {
   setShowConfirmPrestamoModal(false);
   setTasaConfirmada(null);
+  terminosConfirmadosRef.current = null;
   return alert('La tasa cambió después de revisar la información. Confirme nuevamente antes de guardar.');
 }
+if (!terminosConfirmadosRef.current || JSON.stringify(terminosConfirmadosRef.current)!==JSON.stringify(terminosCorridaAlta(puntosTasaCapturada))) {
+  setShowConfirmPrestamoModal(false);
+  setTasaConfirmada(null);
+  terminosConfirmadosRef.current = null;
+  return alert('Los términos del préstamo cambiaron. Confirme nuevamente antes de guardar.');
+}
+terminosConfirmadosRef.current = null;
 setShowConfirmPrestamoModal(false);
    
     const fechaSolicitudISO = toISODate(newPrestamo.fecha_solicitud);
@@ -8816,6 +8860,15 @@ const fechaShow =
           <div className="flex justify-between gap-2"><dt>Plazos</dt><dd className="font-semibold">{newPrestamo.numero_plazos} · {newPrestamo.tipo_plazo}</dd></div>
           <div className="flex justify-between gap-2 items-center border-t border-slate-200 pt-2"><dt>Tasa de interés por periodo</dt><dd className="font-bold text-lg text-emerald-700 tabular-nums">{tasaTexto(tasaConfirmada)}%</dd></div>
         </dl>
+        <button
+          type="button"
+          onClick={previsualizarCorridaAlta}
+          disabled={previsualizandoCorrida || submitting || cargandoDatosPrevios}
+          className="mt-4 w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-600 text-emerald-800 px-4 py-3 font-semibold hover:bg-emerald-50 disabled:opacity-50"
+        >
+          {previsualizandoCorrida ? 'Generando corrida…' : 'Ver corrida antes de aprobar (PDF)'}
+        </button>
+        {errorVistaCorrida && <p role="alert" className="mt-2 text-left text-sm text-red-700">{errorVistaCorrida}</p>}
 
       </div>
 
@@ -8827,8 +8880,10 @@ const fechaShow =
           onClick={() => {
             setShowConfirmPrestamoModal(false);
             setTasaConfirmada(null);
+            terminosConfirmadosRef.current = null;
+            setErrorVistaCorrida('');
           }}
-          disabled={submitting}
+          disabled={submitting || previsualizandoCorrida}
           className="
             w-full
             px-4
@@ -8849,7 +8904,7 @@ const fechaShow =
           onClick={() =>
             handleCreatePrestamo(true)
           }
-          disabled={submitting || cargandoDatosPrevios}
+          disabled={submitting || cargandoDatosPrevios || previsualizandoCorrida}
           className="
             w-full
             px-4
