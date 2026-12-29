@@ -56,8 +56,8 @@ const CAMPOS_SOCIOS='id_socio,nombre,apellido_paterno,apellido_materno,miembro_d
 const CAMPOS_AF='*';
 const CAMPOS_MULTAS='*';
 const CAMPOS_COBRO_REQUERIDOS={
-  pago_afiliaciones:['id_afiliacion','id_socio','fecha_hora','monto_afiliacion_papeleria'],
-  pago_multas:['id_multa','id_socio','fecha_hora','monto_multa_hoja'],
+  pago_afiliaciones:['id','id_socio','fecha_hora','monto_afiliacion_papeleria'],
+  pago_multas:['id','id_socio','fecha_hora','monto_multa_hoja'],
 };
 const headers={apikey:SUPABASE_ANON_KEY};
 
@@ -102,7 +102,7 @@ function prepararCobros(filas,socios,campoMonto) {
   return filas.filter(p=>cents(p[campoMonto])!==0)
     .map(p=>({...p,nombreCompleto:nombreSocio(mapa.get(String(p.id_socio))),importe:cents(p[campoMonto])/100}))
     .sort((a,b)=>String(b.fecha_hora || '').localeCompare(String(a.fecha_hora || '')) ||
-      Number(b.id_afiliacion ?? b.id_multa)-Number(a.id_afiliacion ?? a.id_multa));
+      Number(b.id)-Number(a.id));
 }
 const totalCobros=filas=>filas.reduce((a,p)=>a+cents(p.importe),0)/100;
 function afiliacionPagada(p) {
@@ -154,8 +154,8 @@ const errorTexto=(r)=>r.reason?.message || 'No se pudo consultar la información
 async function consultarDatos(signal) {
   const r=await Promise.allSettled([
     leerTodo('socios','id_socio',CAMPOS_SOCIOS,signal),
-    leerTodo('pago_afiliaciones','id_afiliacion',CAMPOS_AF,signal),
-    leerTodo('pago_multas','id_multa',CAMPOS_MULTAS,signal)
+    leerTodo('pago_afiliaciones','id',CAMPOS_AF,signal),
+    leerTodo('pago_multas','id',CAMPOS_MULTAS,signal)
   ]);
   const resultado={errores:{}};
   ['socios','afiliaciones','multas'].forEach((k,i)=>{
@@ -170,7 +170,7 @@ function HistorialCobros({tipo,filas,error,warning,loading,cerrar}) {
   const [pagina,setPagina]=useState(1);
   const esAf=tipo==='afiliaciones';
   const titulo=esAf?'Afiliaciones pagadas':'Multas por hoja pagadas';
-  const campoId=esAf?'id_afiliacion':'id_multa';
+  const campoId='id';
   const filtradas=useMemo(()=>{
     const q=normalizar(busqueda);
     return (filas || []).filter(p=>!q || [p.id_socio,p[campoId],p.nombreCompleto,p.estatus,p.fecha_hora,p.periodo_renovacion].some(v=>normalizar(v).includes(q)));
@@ -287,7 +287,7 @@ const MultasRenovacionesModule=()=>{
       const id=String(renovSel.id_socio);
       const [socios,pagos]=await Promise.all([
         leerTodo('socios','id_socio',CAMPOS_SOCIOS,undefined,{id_socio:'eq.'+id}),
-        leerTodo('pago_afiliaciones','id_afiliacion',CAMPOS_AF,undefined,{id_socio:'eq.'+id}),
+        leerTodo('pago_afiliaciones','id',CAMPOS_AF,undefined,{id_socio:'eq.'+id}),
       ]);
       if (!socios[0] || socios[0].estatus===false || normalizar(socios[0].estatus)==='inactivo') throw new Error('El socio no está activo.');
       const v=vigencia(socios[0],pagos,hoyMexico());
