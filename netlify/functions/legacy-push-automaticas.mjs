@@ -2,7 +2,7 @@ import {createClient} from '@supabase/supabase-js';
 import fcm from './lib/legacy-fcm.cjs';
 import mensajes from './lib/legacy-push-mensajes.cjs';
 // Netlify Scheduled Function, no HTTP público de envío. Cada 5 min en producción.
-export const config={schedule:'*/5 * * * *'};
+export const config={schedule:'* * * * *'};
 const url='https://ubfkhtkmlvutwdivmoff.supabase.co';
 const reply=(status,payload)=>new Response(JSON.stringify(payload),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
 export default async function handler(){
