@@ -1,4 +1,4 @@
-import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
+import ComprobantesIngresoPrestamo, { SelectorComprobanteIngreso, guardarComprobanteIngreso } from './ComprobantesIngresoPrestamo';
 import { abrirVistaCorridaPrestamo } from '../utils/previewControlPrestamo';
 import SaldoPrestamo, { CAMPOS_PRESTAMO_SALDO, calcularSaldoActual, agruparSaldosPrestamos, leerFilasSaldoPrestamos, leerPrestamosSaldoSocio } from './SaldoPrestamo';
 import EstadoOrigenPago from './EstadoOrigenPago';
@@ -526,7 +526,7 @@ const verificarTasaPersistida = async (id, puntosEsperados) => {
     if (!Array.isArray(filas) || filas.length !== 1) return 'No se encontró el préstamo #' + id + ' para verificar la tasa.';
     const puntosGuardados = tasaPuntosBase(filas[0].interes);
     if (puntosGuardados !== puntosEsperados || Number(filas[0].motor_financiero_version) !== 1) {
-      return 'ID interno del préstamo ' + id + ': tasa confirmada ' + tasaTexto(puntosEsperados) + '%, tasa registrada ' + tasaTexto(puntosGuardados) + '% (motor versión ' + String(filas[0].motor_financiero_version ?? 'desconocida') + ').';
+      return 'Préstamo #' + id + ': tasa confirmada ' + tasaTexto(puntosEsperados) + '%, tasa registrada ' + tasaTexto(puntosGuardados) + '% (motor versión ' + String(filas[0].motor_financiero_version ?? 'desconocida') + ').';
     }
     return '';
   } catch {
@@ -925,6 +925,12 @@ const [garantiasPrestamo, setGarantiasPrestamo] = useState({
 });
 
 // ================= ARCHIVOS AVAL / GARANTÍAS =================
+const [archivoComprobanteIngreso, setArchivoComprobanteIngreso] = useState(null);
+// Una nueva selección o un cambio de tipo nunca hereda el archivo de otro préstamo/socio.
+useEffect(() => {
+  setArchivoComprobanteIngreso(null);
+}, [newPrestamo.id_socio, newPrestamo.tipo_fuente_ingreso, newPrestamo.empleado_comprueba_ingresos, newPrestamo.empleado_tipo_comprobante]);
+
 const [archivoIdentificacionAval, setArchivoIdentificacionAval] =
   useState(null);
 
@@ -2574,6 +2580,7 @@ setGarantiasPrestamo({
   otro_valor_estimado: '',
 });
 
+setArchivoComprobanteIngreso(null);
 setArchivoIdentificacionAval(null);
 setArchivoDocumentoPropiedad(null);
     setArchivoDocumentoVehiculo(null);
@@ -4306,13 +4313,28 @@ if (garantiasParaGuardar.length > 0) {
   }
 }
       
+      // Comprobante de ingresos opcional; nunca bloquea ni duplica el alta.
+      // El pendiente se deduce del préstamo ya creado si aún no hay archivo vinculado.
+      let avisoComprobante = '';
+      const requiereComprobanteIngreso = bodyPrestamo.tipo_fuente_ingreso === 'EMPLEADO' &&
+        bodyPrestamo.empleado_comprueba_ingresos === 'SI' && !!bodyPrestamo.empleado_tipo_comprobante;
+      if (requiereComprobanteIngreso && archivoComprobanteIngreso) {
+        try {
+          await guardarComprobanteIngreso({ file: archivoComprobanteIngreso, idPrestamo: id_prestamo, idSocio: bodyPrestamo.id_socio });
+        } catch (err) {
+          avisoComprobante = ' El préstamo quedó registrado; no se pudo confirmar el comprobante. Revisa su expediente para adjuntarlo si está pendiente.';
+          alert((err.message || 'No se confirmó el comprobante.') + avisoComprobante);
+        }
+      } else if (requiereComprobanteIngreso) {
+        avisoComprobante = ' Comprobante de ingresos pendiente.';
+      }
       // La corrida se crea en la misma transacción SQL que el préstamo.
       const avisoTasa = await verificarTasaPersistida(id_prestamo, puntosTasaCapturada);
       if (avisoTasa) {
         alert('El préstamo ya fue registrado, pero requiere revisión. ' + avisoTasa + ' No registre pagos ni vuelva a darlo de alta. Revise el préstamo en la base de datos.');
         setToastMessage('Préstamo pendiente de verificar.');
       } else {
-        setToastMessage('Préstamo creado correctamente. Tasa verificada: ' + tasaTexto(puntosTasaCapturada) + '%.');
+        setToastMessage('Préstamo creado correctamente. Tasa verificada: ' + tasaTexto(puntosTasaCapturada) + '%.' + avisoComprobante);
       }
       setShowAddPrestamoModal(false);
       resetNuevoPrestamo();
@@ -4564,7 +4586,7 @@ if (garantiasParaGuardar.length > 0) {
           <table className="w-full min-w-[640px]">
                 <thead>
                   <tr className="border-b border-slate-200">
-                    <th className="text-left py-3 px-4 font-semibold text-slate-700">Préstamo</th>
+                    <th className="text-left py-3 px-4 font-semibold text-slate-700">ID Préstamo</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Monto Original</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Pago por periodo</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Saldo pendiente</th>
@@ -4577,7 +4599,7 @@ if (garantiasParaGuardar.length > 0) {
                 <tbody>
                   {prestamosList.map((prestamo) => (
                     <tr key={prestamo.id_prestamo} className="border-b border-slate-100 hover:bg-slate-50">
-                      <td className="py-4 px-4 text-slate-700"><span className="font-semibold">#{numeroPrestamoVisible(prestamo)}</span><span className="block text-xs text-slate-500">ID interno {prestamo.id_prestamo}</span></td>
+                      <td className="py-4 px-4 text-slate-700">{prestamo.id_prestamo}</td>
                       <td className="py-4 px-4 font-bold text-slate-900">
                         {formatCurrency(parseFloat(prestamo.monto_solicitado) || 0)}
                       </td>
@@ -4839,7 +4861,7 @@ if (garantiasParaGuardar.length > 0) {
 
             <div>
               <p className="text-xs text-slate-500">
-                ID interno del préstamo
+                ID Préstamo
               </p>
               <p className="font-semibold">
                 {expedientePrestamo.id_prestamo || '—'}
@@ -4998,6 +5020,14 @@ if (garantiasParaGuardar.length > 0) {
                       {expedientePrestamo.empleado_tipo_comprobante}
                     </p>
                   </div>
+                )}
+                {currentUserRole === 'admin' && expedientePrestamo.empleado_tipo_comprobante &&
+                  String(expedientePrestamo.empleado_comprueba_ingresos || '').toUpperCase() === 'SI' && (
+                    <div className="col-span-full mt-2">
+                      <ComprobantesIngresoPrestamo key={expedientePrestamo.id_prestamo}
+                        idSocio={expedientePrestamo.id_socio} idPrestamo={expedientePrestamo.id_prestamo}
+                        onVer={handleVerDocumentoPrestamo} />
+                    </div>
                 )}
 
               </div>
@@ -6776,6 +6806,21 @@ const fechaShow =
             }))
           }
         />
+        {!!newPrestamo.empleado_tipo_comprobante.trim() && (
+          <div className="mt-3 p-3 rounded-xl border border-slate-200 bg-white space-y-2">
+            <div className="flex flex-wrap gap-2 items-center justify-between">
+              <label className="text-sm font-medium text-slate-700">Adjuntar comprobante de ingresos (opcional)</label>
+              <span className={'text-xs font-medium px-2 py-1 rounded-full ' + (archivoComprobanteIngreso ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800')}>
+                {archivoComprobanteIngreso ? 'Archivo seleccionado' : 'Pendiente'}
+              </span>
+            </div>
+            <SelectorComprobanteIngreso
+              key={String(newPrestamo.id_socio) + ':' + newPrestamo.empleado_tipo_comprobante}
+              archivo={archivoComprobanteIngreso} onChange={setArchivoComprobanteIngreso} disabled={submitting || cargandoDatosPrevios}
+            />
+            {!archivoComprobanteIngreso && <p className="text-xs text-amber-800">Puedes continuar sin adjuntar; se marcará como pendiente en el socio.</p>}
+          </div>
+        )}
       </div>
     )}
 
