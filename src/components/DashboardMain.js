@@ -538,7 +538,7 @@ const DashboardMain = ({onNavigate,canNavigate}) => {
       textColor: 'text-orange-800',
     },
     {
-      title: 'Total prestado',
+     title: 'Total Prestado \\ Capital por Recuperar',
       value: formatCurrency(stats.montoTotalPrestado),
       icon: (
         <svg className="w-8 h-8 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
