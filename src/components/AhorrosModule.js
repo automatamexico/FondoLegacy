@@ -1,4 +1,4 @@
-import { authenticatedFetch as fetch } from '../supabaseClient';
+import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { convertirFechaHoraLocal, obtenerFechaLocal, obtenerFechaHoraLocalISO } from '../utils/dateFormatter';
 
@@ -354,6 +354,16 @@ const textoFormaPagoAhorro = (ahorro) =>
     ? 'No aplica'
     : formaPagoAhorroValida(ahorro.forma_pago) ? ahorro.forma_pago : 'Sin registrar';
 
+const puedeEditarAportacion = ahorro => !ahorro.compensacion_id && !ahorro.es_retiro &&
+  Number.isFinite(Number(ahorro.ahorro_aportado)) && Number(ahorro.ahorro_aportado) > 0;
+const fechaAhorroTexto = (fecha, alternativa = '—') => {
+  if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return alternativa;
+  const [a, m, d] = fecha.split('-');
+  const mes = new Intl.DateTimeFormat('es-MX', { month: 'long', timeZone: 'UTC' })
+    .format(new Date(fecha + 'T12:00:00Z'));
+  return d + '/' + mes + '/' + a;
+};
+
 const AhorrosModule = ({ idSocio: propIdSocio }) => {
   const [ahorrosList, setAhorrosList] = useState([]);
   const [sociosList, setSociosList] = useState([]);
@@ -364,6 +374,15 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
   const [showEditModal, setShowEditModal] = useState(false);
   const [selectedSocioAhorros, setSelectedSocioAhorros] = useState(null);
   const [editingAhorro, setEditingAhorro] = useState(null);
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  const [edicionError, setEdicionError] = useState('');
+  const [edicionIncierta, setEdicionIncierta] = useState(false);
+  const guardandoEdicionRef = useRef(false);
+  const solicitudEdicionRef = useRef(null);
+  const [historialAhorros, setHistorialAhorros] = useState(null);
+  const [historialDatos, setHistorialDatos] = useState(null);
+  const [historialCargando, setHistorialCargando] = useState(false);
+  const [historialError, setHistorialError] = useState('');
  const [newAhorro, setNewAhorro] = useState({
   id_socio: '',
   ahorro_aportado: '',
@@ -424,6 +443,36 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
       });
     setFilteredAhorrosBySocio(filtered);
   }, [searchTerm, sociosList, ahorrosList]);
+
+  useEffect(() => {
+    if (!historialAhorros || currentUserRole !== 'admin') return;
+    let vigente = true;
+    setHistorialDatos(null);
+    setHistorialError('');
+    setHistorialCargando(true);
+    (async () => {
+      try {
+        const { data, error } = await supabase.rpc('legacy_ahorros_historial', {
+          p_id_socio: historialAhorros.idSocio, p_offset: historialAhorros.pagina * 20, p_limite: 20
+        });
+        if (error || !data || !Array.isArray(data.movimientos)) throw new Error('No se pudo consultar el historial de modificaciones.');
+        if (vigente) setHistorialDatos(data);
+      } catch (err) {
+        if (vigente) setHistorialError(err.message || 'No se pudo consultar el historial.');
+      } finally {
+        if (vigente) setHistorialCargando(false);
+      }
+    })();
+    return () => { vigente = false; };
+  }, [historialAhorros, currentUserRole]);
+
+  const abrirHistorialAhorros = (idSocio = null, nombre = '') => {
+    if (currentUserRole !== 'admin') return;
+    setHistorialDatos(null);
+    setHistorialError('');
+    setHistorialCargando(true);
+    setHistorialAhorros({ idSocio, nombre, pagina: 0 });
+  };
 
   // Consultar la afiliación sólo del socio elegido. Cancelar la consulta al cambiarlo.
   useEffect(() => {
@@ -551,6 +600,12 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
       }
       const data = await response.json();
       setAhorrosList(data);
+      setSelectedSocioAhorros(prev => {
+        if (!prev) return prev;
+        const detalle = data.filter(a => String(a.id_socio) === String(prev.id_socio));
+        return { ...prev, ahorros_detalles: detalle,
+          ahorro_acumulado: detalle.reduce((total, a) => total + (Number(a.ahorro_aportado) || 0), 0) };
+      });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -756,59 +811,89 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
     }
   };
 
-  const handleEditInputChange = (e) => {
-    const { name, value } = e.target;
-    setEditingAhorro(prev => ({ ...prev, [name]: value }));
+  const cerrarEdicionAhorro = () => {
+    if (guardandoEdicionRef.current) return;
+    if (edicionIncierta && !window.confirm('La respuesta del servidor no se confirmó. ¿Cerrar y consultar el saldo y el historial antes de hacer otra corrección?')) return;
+    setShowEditModal(false);
+    setEditingAhorro(null);
+    setEdicionError('');
+    setEdicionIncierta(false);
+    solicitudEdicionRef.current = null;
+    if (edicionIncierta) {
+      fetchAhorrosForAllSocios();
+      fetchGlobalAhorroStats();
+    }
   };
 
   const handleUpdateAhorro = async (e) => {
     e.preventDefault();
-    setLoading(true);
-    setError(null);
-    setToastMessage('');
-
-    if (!editingAhorro.ahorro_aportado || parseFloat(editingAhorro.ahorro_aportado) <= 0 || isNaN(parseFloat(editingAhorro.ahorro_aportado))) {
-      setError('El "Ahorro aportado" debe ser un número mayor a cero.');
-      setLoading(false);
+    if (guardandoEdicionRef.current || currentUserRole !== 'admin' || !editingAhorro) return;
+    setEdicionError('');
+    const a = editingAhorro;
+    const monto = String(a.ahorro_aportado);
+    const forma = a.forma_pago || null;
+    if (!/^\d{1,8}(\.\d{1,2})?$/.test(monto) || Number(monto) <= 0 ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(a.fecha) ||
+        (forma !== null && !formaPagoAhorroValida(forma)) ||
+        (a.forma_anterior !== null && forma === null) || !a.motivo.trim() || a.motivo.trim().length > 1000) {
+      setEdicionError('Revisa el monto, la fecha, la forma de pago y el motivo obligatorio.');
       return;
     }
-
+    if (!/^\d{6}$/.test(a.pin)) {
+      setEdicionError('Captura tu PIN administrativo de seis dígitos.');
+      return;
+    }
+    if (Number(monto) === Number(a.monto_anterior) && a.fecha === a.fecha_anterior && forma === a.forma_anterior) {
+      setEdicionError('No hay cambios que registrar.');
+      return;
+    }
+    guardandoEdicionRef.current = true;
+    setGuardandoEdicion(true);
+    let enviada = false;
+    const antesIncierta = edicionIncierta;
     try {
-      const updatedData = {
-        ahorro_aportado: parseFloat(editingAhorro.ahorro_aportado),
-        fecha: editingAhorro.fecha
-      };
-
-      const response = await fetch(`${SUPABASE_URL}/rest/v1/ahorros?id_ahorro=eq.${editingAhorro.id_ahorro}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          Prefer: 'return=representation'
-        },
-        body: JSON.stringify(updatedData)
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(`Error al actualizar ahorro: ${response.statusText} - ${errorData.message || 'Error desconocido'}`);
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data?.session?.access_token) throw new Error('Inicia sesión nuevamente.');
+      if (!solicitudEdicionRef.current) {
+        solicitudEdicionRef.current = {
+          solicitud: crypto.randomUUID(), id_ahorro: String(a.id_ahorro), id_socio: String(a.id_socio),
+          monto, fecha: a.fecha, forma_pago: forma, monto_anterior: a.monto_anterior,
+          fecha_anterior: a.fecha_anterior, forma_anterior: a.forma_anterior, motivo: a.motivo.trim()
+        };
       }
-
-      setToastMessage('Ahorro actualizado exitosamente');
+      const solicitud = solicitudEdicionRef.current;
+      enviada = true;
+      const resp = await globalThis.fetch('/.netlify/functions/legacy-ahorros-edicion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token },
+        body: JSON.stringify({ ...solicitud, pin: a.pin })
+      });
+      const resultado = await resp.json();
+      if (!resp.ok) {
+        if (resp.status < 500 && !antesIncierta) {
+          enviada = false;
+          solicitudEdicionRef.current = null;
+        }
+        throw new Error(resultado?.message || 'No se pudo confirmar la modificación.');
+      }
+      if (resultado?.solicitud_id !== solicitud.solicitud) throw new Error('Respuesta de confirmación no válida.');
+      enviada = false;
+      solicitudEdicionRef.current = null;
       setShowEditModal(false);
       setEditingAhorro(null);
+      setEdicionIncierta(false);
+      setToastMessage('Modificación autorizada y registrada en el historial.');
       fetchGlobalAhorroStats();
-      if (currentUserRole === 'usuario' && propIdSocio) {
-        fetchAhorrosForUser(propIdSocio);
-      } else if (currentUserRole === 'admin') {
-        fetchAhorrosForAllSocios();
-      }
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
+      await fetchAhorrosForAllSocios();
       setTimeout(() => setToastMessage(''), 3000);
+    } catch (err) {
+      const incierta = enviada || antesIncierta;
+      setEdicionIncierta(incierta);
+      setEdicionError(incierta ? 'No se confirmó el resultado. Puedes reintentar con el mismo registro y un PIN válido, sin duplicar la modificación. ' + (err.message || '') : (err.message || 'No se pudo modificar el ahorro.'));
+    } finally {
+      setEditingAhorro(prev => prev ? { ...prev, pin: '' } : prev);
+      guardandoEdicionRef.current = false;
+      setGuardandoEdicion(false);
     }
   };
 
@@ -822,12 +907,19 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
   };
 
   const handleEditarAhorro = (ahorro) => {
-    if(ahorro.compensacion_id || Number(ahorro.ahorro_aportado)<0 || ahorro.es_retiro){setError("Este movimiento está auditado y no se puede editar.");return;}
+    if (currentUserRole !== 'admin' || !puedeEditarAportacion(ahorro)) return;
+    const monto = Number(ahorro.ahorro_aportado).toFixed(2);
     setEditingAhorro({
-      id_ahorro: ahorro.id_ahorro,
-      ahorro_aportado: ahorro.ahorro_aportado,
-      fecha: ahorro.fecha
+      id_ahorro: ahorro.id_ahorro, id_socio: ahorro.id_socio,
+      nombre: selectedSocioAhorros?.nombre_completo,
+      ahorro_aportado: monto, monto_anterior: monto,
+      fecha: ahorro.fecha, fecha_anterior: ahorro.fecha,
+      forma_pago: ahorro.forma_pago || '', forma_anterior: ahorro.forma_pago ?? null,
+      motivo: '', pin: ''
     });
+    solicitudEdicionRef.current = null;
+    setEdicionError('');
+    setEdicionIncierta(false);
     setShowEditModal(true);
   };
 
@@ -925,7 +1017,11 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
           <p className="text-slate-600">Consulta el detalle de las cuentas de los socios</p>
         </div>
         {currentUserRole === 'admin' && (
-          <div className="flex space-x-4">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => abrirHistorialAhorros()}
+              className="w-full md:w-auto px-4 py-2 border border-slate-200 bg-white text-slate-700 rounded-xl hover:bg-slate-50 font-medium">
+              Historial de modificaciones
+            </button>
             <button
               onClick={abrirRegistroAhorro}
             className="w-full md:w-auto px-4 py-2 bg-green-600 text-white rounded-xl hover:bg-green-700 transition-colors font-medium"
@@ -1023,16 +1119,6 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
               Ver Detalles
             </button>
 
-            {socioAhorro.ahorros_detalles.length > 0 && !socioAhorro.ahorros_detalles[0].compensacion_id && Number(socioAhorro.ahorros_detalles[0].ahorro_aportado)>=0 && !socioAhorro.ahorros_detalles[0].es_retiro && (
-              <button
-                onClick={() =>
-                  handleEditarAhorro(socioAhorro.ahorros_detalles[0])
-                }
-                className="w-full px-3 py-2 bg-green-500 text-white rounded-lg text-sm hover:bg-green-600 transition-colors"
-              >
-                Editar
-              </button>
-            )}
           </div>
         </div>
       ))}
@@ -1104,29 +1190,6 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                     Ver Detalles
                   </button>
 
-                  {socioAhorro.ahorros_detalles.length > 0 && !socioAhorro.ahorros_detalles[0].compensacion_id && Number(socioAhorro.ahorros_detalles[0].ahorro_aportado)>=0 && !socioAhorro.ahorros_detalles[0].es_retiro && (
-                    <button
-                      onClick={() =>
-                        handleEditarAhorro(socioAhorro.ahorros_detalles[0])
-                      }
-                      className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors flex items-center"
-                    >
-                      <svg
-                        className="w-4 h-4 mr-1"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="2"
-                          d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                        />
-                      </svg>
-                      Editar
-                    </button>
-                  )}
                 </div>
               </td>
             </tr>
@@ -1267,9 +1330,9 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
 )}
 
       {/* Modal para Ver Detalles de Ahorros */}
-      {showDetailsModal && selectedSocioAhorros && (
+      {showDetailsModal && selectedSocioAhorros && !showEditModal && !historialAhorros && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl shadow-xl p-4 md:p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl p-4 md:p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto">
             <h3 className="text-xl font-bold text-slate-900 mb-4">Detalles de Ahorros para {selectedSocioAhorros.nombre_completo}</h3>
             <div className="overflow-x-auto mb-4">
               <table className="w-full">
@@ -1279,7 +1342,8 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Monto</th>
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Forma de pago</th>
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Fecha</th>
-                    <th className="text-left py-2 px-3 font-semibold text-slate-700">Hora</th>
+                    <th className="text-left py-2 px-3 font-semibold text-slate-700">Hora de registro</th>
+                    {currentUserRole === 'admin' && <th className="text-left py-2 px-3 font-semibold text-slate-700">Acciones</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -1292,15 +1356,24 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                         <td className="py-2 px-3 text-slate-700">{ahorro.id_ahorro}</td>
                         <td className={`py-2 px-3 font-bold ${montoColorClass}`}>{montoDisplay}{ahorro.compensacion_id&&<p className="text-xs font-normal text-slate-600">Compensación de ahorro a deuda</p>}</td>
                         <td className="py-2 px-3 text-slate-700">{textoFormaPagoAhorro(ahorro)}</td>
-                        <td className="py-2 px-3 text-slate-700">{fecha}</td>
+                        <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{fechaAhorroTexto(ahorro.fecha, fecha)}</td>
                         <td className="py-2 px-3 text-slate-700">{hora}</td>
+                        {currentUserRole === 'admin' && <td className="py-2 px-3">
+                          {puedeEditarAportacion(ahorro) ?
+                            <button type="button" onClick={() => handleEditarAhorro(ahorro)} disabled={loading}
+                              className="px-3 py-1.5 rounded-lg text-green-700 hover:bg-green-50 font-medium">Editar</button> :
+                            <span className="text-xs text-slate-500">Protegido</span>}
+                        </td>}
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
             </div>
-            <div className="flex justify-end">
+            <div className="flex flex-wrap justify-end gap-2">
+              {currentUserRole === 'admin' && <button type="button"
+                onClick={() => abrirHistorialAhorros(selectedSocioAhorros.id_socio, selectedSocioAhorros.nombre_completo)}
+                className="px-4 py-2 border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 font-medium">Historial de modificaciones</button>}
               <button
                 onClick={() => setShowDetailsModal(false)}
                 className="px-5 py-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium"
@@ -1312,75 +1385,134 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
         </div>
       )}
 
-      {/* Modal para Editar Ahorro */}
-      {showEditModal && editingAhorro && (
+      {/* Modificación de una aportación, con PIN y auditoría */}
+      {showEditModal && editingAhorro && currentUserRole === 'admin' && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl shadow-xl p-4 md:p-6 max-w-md w-full max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold text-slate-900 mb-4">Editar Ahorro</h3>
+          <div className="bg-white rounded-2xl shadow-xl p-4 md:p-6 max-w-lg w-full max-h-[90vh] overflow-y-auto">
+            <h3 className="text-xl font-bold text-slate-900">Editar ahorro #{editingAhorro.id_ahorro}</h3>
+            <p className="text-sm text-slate-600 mb-4">{editingAhorro.nombre} · Socio #{editingAhorro.id_socio}</p>
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 mb-4 text-sm">
+              <p className="font-semibold text-slate-700">Registro original</p>
+              <p className="text-lg font-bold text-slate-900">{formatCurrency(editingAhorro.monto_anterior)}</p>
+              <p className="text-slate-600">{fechaAhorroTexto(editingAhorro.fecha_anterior)} · {editingAhorro.forma_anterior || 'Sin registrar'}</p>
+            </div>
             <form onSubmit={handleUpdateAhorro} className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">ID Ahorro</label>
-                <input
-                  type="text"
-                  value={editingAhorro.id_ahorro}
-                  className="w-full px-4 py-2 border border-slate-200 rounded-lg bg-slate-100"
-                  disabled
-                />
+                <label className="block text-sm font-medium text-slate-700 mb-1">Ahorro aportado corregido</label>
+                <CampoMontoAhorro name="ahorro_aportado" valor={editingAhorro.ahorro_aportado}
+                  onChange={valor => setEditingAhorro(prev => ({ ...prev, ahorro_aportado: valor }))}
+                  required disabled={guardandoEdicion || edicionIncierta} />
+                <p className="text-xs mt-1 text-slate-600">Diferencia en el saldo: {formatCurrency(Number(editingAhorro.ahorro_aportado || 0) - Number(editingAhorro.monto_anterior))}</p>
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Ahorro Aportado</label>
-                <CampoMontoAhorro
-                  name="ahorro_aportado" valor={editingAhorro.ahorro_aportado}
-                  onChange={(valor) => setEditingAhorro(prev => ({ ...prev, ahorro_aportado: valor }))}
-                  required disabled={loading}
-                />
+                <label className="block text-sm font-medium text-slate-700 mb-1">Fecha de la aportación</label>
+                <div className="flex gap-2">
+                  <input type="date" name="fecha" required value={editingAhorro.fecha}
+                    onChange={e => setEditingAhorro(prev => ({ ...prev, fecha: e.target.value }))}
+                    disabled={guardandoEdicion || edicionIncierta}
+                    className="min-w-0 flex-1 px-4 py-2 border border-slate-200 rounded-lg" />
+                  <button type="button" disabled={guardandoEdicion || edicionIncierta}
+                    onClick={() => setEditingAhorro(prev => ({ ...prev, fecha: obtenerFechaLocal() }))}
+                    className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg">Hoy</button>
+                </div>
               </div>
-            <div>
-  <label className="block text-sm font-medium text-slate-700 mb-1">
-    Fecha
-  </label>
-
-  <div className="flex gap-2">
-    <input
-      type="date"
-      name="fecha"
-      value={editingAhorro.fecha}
-      onChange={handleEditInputChange}
-      className="flex-1 px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-    />
-
-    <button
-      type="button"
-      onClick={() =>
-        setEditingAhorro((prev) => ({
-          ...prev,
-          fecha: obtenerFechaLocal(),
-        }))
-      }
-      className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg font-medium hover:bg-slate-200"
-    >
-      Hoy
-    </button>
-  </div>
-</div>
-              {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
-              <div className="flex justify-end space-x-4 mt-6">
-                <button
-                  type="button"
-                  onClick={() => setShowEditModal(false)}
-                  className="px-5 py-2 bg-slate-200 text-slate-800 rounded-xl hover:bg-slate-300 transition-colors font-medium"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-green-600 text-white rounded-xl hover:bg-green-700 transition-colors font-medium"
-                  disabled={loading}
-                >
-                  {loading ? 'Guardando...' : 'Guardar Cambios'}
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Forma de pago</label>
+                <select value={editingAhorro.forma_pago} disabled={guardandoEdicion || edicionIncierta}
+                  onChange={e => setEditingAhorro(prev => ({ ...prev, forma_pago: e.target.value }))}
+                  className="w-full px-4 py-2 border border-slate-200 rounded-lg">
+                  {editingAhorro.forma_anterior === null && <option value="">Sin registrar (registro histórico)</option>}
+                  {formasPagoAhorro.map(forma => <option key={forma} value={forma}>{forma}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Motivo de la modificación *</label>
+                <textarea required rows={3} maxLength={1000} value={editingAhorro.motivo}
+                  disabled={guardandoEdicion || edicionIncierta}
+                  onChange={e => setEditingAhorro(prev => ({ ...prev, motivo: e.target.value }))}
+                  placeholder="Explica por qué se corrige este registro"
+                  className="w-full px-4 py-2 border border-slate-200 rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Tu PIN administrativo (6 dígitos) *</label>
+                <input type="password" inputMode="numeric" autoComplete="off" required pattern="[0-9]{6}" maxLength={6}
+                  disabled={guardandoEdicion} value={editingAhorro.pin}
+                  onChange={e => setEditingAhorro(prev => ({ ...prev, pin: e.target.value.replace(/\D/g, '').slice(0, 6) }))}
+                  placeholder="••••••" className="w-full px-4 py-2 border border-slate-200 rounded-lg" />
+                <p className="text-xs text-slate-500 mt-2">El historial conservará los valores originales, la corrección, el motivo, la fecha y tu identidad administrativa. No se guardará tu PIN.</p>
+              </div>
+              {edicionError && <p role="alert" className="text-red-700 bg-red-50 rounded-lg p-3 text-sm">{edicionError}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" onClick={cerrarEdicionAhorro} disabled={guardandoEdicion}
+                  className="px-4 py-2 bg-slate-200 text-slate-800 rounded-xl font-medium">Cancelar</button>
+                <button type="submit" disabled={guardandoEdicion || !editingAhorro.motivo.trim() || editingAhorro.pin.length !== 6}
+                  className="px-4 py-2 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700 disabled:opacity-50">
+                  {guardandoEdicion ? 'Autorizando...' : edicionIncierta ? 'Reintentar confirmación' : 'Autorizar modificación'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Historial de modificaciones, consulta administrativa */}
+      {historialAhorros && currentUserRole === 'admin' && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl shadow-xl p-4 md:p-6 max-w-5xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+              <div>
+                <h3 className="text-xl font-bold text-slate-900">Historial de modificaciones de ahorros</h3>
+                <p className="text-sm text-slate-600">{historialAhorros.nombre || 'Todos los socios'}</p>
+              </div>
+              <button type="button" onClick={() => setHistorialAhorros(null)}
+                className="px-4 py-2 border border-slate-200 rounded-xl font-medium">{historialAhorros.idSocio !== null ? 'Volver a detalles' : 'Cerrar'}</button>
+            </div>
+            {historialCargando && <p className="text-sm text-slate-600 py-4">Cargando historial...</p>}
+            {historialError && <div className="bg-red-50 text-red-700 rounded-lg p-3 text-sm" role="alert">{historialError}
+              <button type="button" onClick={() => setHistorialAhorros(prev => ({ ...prev }))}
+                className="ml-2 font-semibold underline">Reintentar</button></div>}
+            {historialDatos && !historialCargando && !historialError && (
+              <>
+                {historialDatos.movimientos.length === 0 && <p className="text-slate-600 py-4">No hay modificaciones registradas.</p>}
+                <div className="space-y-3">
+                  {historialDatos.movimientos.map(m => (
+                    <article key={m.solicitud_id} className="border border-slate-200 rounded-xl p-4">
+                      <div className="flex flex-wrap justify-between gap-2 mb-3">
+                        <div><p className="font-semibold text-slate-900">{m.socio_nombre} · Socio #{m.id_socio}</p>
+                          <p className="text-sm text-slate-600">Ahorro #{m.id_ahorro}</p></div>
+                        <div className="text-sm text-slate-600">
+                          <p className="font-semibold">{m.actor_nombre} · Admin #{m.actor_usuario}</p>
+                          <p>{new Date(m.registrado_en).toLocaleString('es-MX', { timeZone: 'America/Mexico_City' })}</p>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {[['Antes', m.antes, m.saldo_antes], ['Después', m.despues, m.saldo_despues]].map(([titulo, v, saldo]) => (
+                          <div key={titulo} className={'rounded-lg p-3 text-sm ' + (titulo === 'Antes' ? 'bg-slate-50' : 'bg-green-50')}>
+                            <p className="font-medium text-slate-600">{titulo}</p>
+                            <p className="font-bold text-lg text-slate-900">{formatCurrency(v.monto)}</p>
+                            <p>{fechaAhorroTexto(v.fecha)} · {v.forma_pago || 'Sin registrar'}</p>
+                            <p className="text-xs text-slate-600 mt-2">Saldo del socio: {formatCurrency(saldo)}</p>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-sm text-slate-600 mt-3">Deuda al autorizar: {formatCurrency(m.deuda)}</p>
+                      <p className="text-sm text-slate-700 mt-2 break-words"><span className="font-semibold">Motivo:</span> {m.motivo}</p>
+                    </article>
+                  ))}
+                </div>
+                <div className="flex flex-wrap justify-between items-center gap-2 pt-4 mt-4 border-t border-slate-100">
+                  <p className="text-sm text-slate-600">{historialDatos.total} modificaciones · Página {historialAhorros.pagina + 1} de {Math.max(1, Math.ceil(historialDatos.total / 20))}</p>
+                  <div className="flex gap-2">
+                    <button type="button" disabled={historialAhorros.pagina === 0}
+                      onClick={() => setHistorialAhorros(prev => ({ ...prev, pagina: prev.pagina - 1 }))}
+                      className="px-3 py-2 border rounded-lg text-sm disabled:opacity-40">Anterior</button>
+                    <button type="button" disabled={(historialAhorros.pagina + 1) * 20 >= historialDatos.total}
+                      onClick={() => setHistorialAhorros(prev => ({ ...prev, pagina: prev.pagina + 1 }))}
+                      className="px-3 py-2 border rounded-lg text-sm disabled:opacity-40">Siguiente</button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
