@@ -377,6 +377,7 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
   const [guardandoEdicion, setGuardandoEdicion] = useState(false);
   const [edicionError, setEdicionError] = useState('');
   const [edicionIncierta, setEdicionIncierta] = useState(false);
+  const [advertenciaCobertura, setAdvertenciaCobertura] = useState(null);
   const guardandoEdicionRef = useRef(false);
   const solicitudEdicionRef = useRef(null);
   const [historialAhorros, setHistorialAhorros] = useState(null);
@@ -818,11 +819,20 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
     setEditingAhorro(null);
     setEdicionError('');
     setEdicionIncierta(false);
+    setAdvertenciaCobertura(null);
     solicitudEdicionRef.current = null;
     if (edicionIncierta) {
       fetchAhorrosForAllSocios();
       fetchGlobalAhorroStats();
     }
+  };
+
+  const volverACorregirAhorro = () => {
+    if (guardandoEdicionRef.current || edicionIncierta) return;
+    solicitudEdicionRef.current = null;
+    setAdvertenciaCobertura(null);
+    setEdicionError('');
+    setEditingAhorro(prev => prev ? { ...prev, pin: '' } : prev);
   };
 
   const handleUpdateAhorro = async (e) => {
@@ -858,7 +868,8 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
         solicitudEdicionRef.current = {
           solicitud: crypto.randomUUID(), id_ahorro: String(a.id_ahorro), id_socio: String(a.id_socio),
           monto, fecha: a.fecha, forma_pago: forma, monto_anterior: a.monto_anterior,
-          fecha_anterior: a.fecha_anterior, forma_anterior: a.forma_anterior, motivo: a.motivo.trim()
+          fecha_anterior: a.fecha_anterior, forma_anterior: a.forma_anterior, motivo: a.motivo.trim(),
+          confirmacion_cobertura: null
         };
       }
       const solicitud = solicitudEdicionRef.current;
@@ -872,13 +883,28 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
       if (!resp.ok) {
         if (resp.status < 500 && !antesIncierta) {
           enviada = false;
-          solicitudEdicionRef.current = null;
+          if (!advertenciaCobertura) solicitudEdicionRef.current = null;
         }
         throw new Error(resultado?.message || 'No se pudo confirmar la modificación.');
       }
       if (resultado?.solicitud_id !== solicitud.solicitud) throw new Error('Respuesta de confirmación no válida.');
+      if (resultado.requiere_confirmacion === true) {
+        const advertencia = resultado.confirmacion_cobertura;
+        if (!advertencia || !['saldo_antes', 'saldo_despues', 'deuda', 'sin_respaldo_antes', 'sin_respaldo_despues']
+          .every(k => typeof advertencia[k] === 'string' && /^\d{1,30}(\.\d{1,12})?$/.test(advertencia[k]))) {
+          throw new Error('No se pudo verificar la advertencia de cobertura.');
+        }
+        // El servidor no registró ni modificó nada. Mantener exactamente la
+        // solicitud revisada y exigir una segunda autorización expresa con PIN.
+        enviada = false;
+        solicitudEdicionRef.current = { ...solicitud, confirmacion_cobertura: advertencia };
+        setAdvertenciaCobertura(advertencia);
+        setEdicionIncierta(false);
+        return;
+      }
       enviada = false;
       solicitudEdicionRef.current = null;
+      setAdvertenciaCobertura(null);
       setShowEditModal(false);
       setEditingAhorro(null);
       setEdicionIncierta(false);
@@ -920,6 +946,7 @@ const fecha_hora = `${fecha}T${horaLocal}-06:00`;
     solicitudEdicionRef.current = null;
     setEdicionError('');
     setEdicionIncierta(false);
+    setAdvertenciaCobertura(null);
     setShowEditModal(true);
   };
 
@@ -1401,7 +1428,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                 <label className="block text-sm font-medium text-slate-700 mb-1">Ahorro aportado corregido</label>
                 <CampoMontoAhorro name="ahorro_aportado" valor={editingAhorro.ahorro_aportado}
                   onChange={valor => setEditingAhorro(prev => ({ ...prev, ahorro_aportado: valor }))}
-                  required disabled={guardandoEdicion || edicionIncierta} />
+                  required disabled={guardandoEdicion || edicionIncierta || !!advertenciaCobertura} />
                 <p className="text-xs mt-1 text-slate-600">Diferencia en el saldo: {formatCurrency(Number(editingAhorro.ahorro_aportado || 0) - Number(editingAhorro.monto_anterior))}</p>
               </div>
               <div>
@@ -1409,16 +1436,16 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                 <div className="flex gap-2">
                   <input type="date" name="fecha" required value={editingAhorro.fecha}
                     onChange={e => setEditingAhorro(prev => ({ ...prev, fecha: e.target.value }))}
-                    disabled={guardandoEdicion || edicionIncierta}
+                    disabled={guardandoEdicion || edicionIncierta || !!advertenciaCobertura}
                     className="min-w-0 flex-1 px-4 py-2 border border-slate-200 rounded-lg" />
-                  <button type="button" disabled={guardandoEdicion || edicionIncierta}
+                  <button type="button" disabled={guardandoEdicion || edicionIncierta || !!advertenciaCobertura}
                     onClick={() => setEditingAhorro(prev => ({ ...prev, fecha: obtenerFechaLocal() }))}
                     className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg">Hoy</button>
                 </div>
               </div>
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Forma de pago</label>
-                <select value={editingAhorro.forma_pago} disabled={guardandoEdicion || edicionIncierta}
+                <select value={editingAhorro.forma_pago} disabled={guardandoEdicion || edicionIncierta || !!advertenciaCobertura}
                   onChange={e => setEditingAhorro(prev => ({ ...prev, forma_pago: e.target.value }))}
                   className="w-full px-4 py-2 border border-slate-200 rounded-lg">
                   {editingAhorro.forma_anterior === null && <option value="">Sin registrar (registro histórico)</option>}
@@ -1428,11 +1455,32 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Motivo de la modificación *</label>
                 <textarea required rows={3} maxLength={1000} value={editingAhorro.motivo}
-                  disabled={guardandoEdicion || edicionIncierta}
+                  disabled={guardandoEdicion || edicionIncierta || !!advertenciaCobertura}
                   onChange={e => setEditingAhorro(prev => ({ ...prev, motivo: e.target.value }))}
                   placeholder="Explica por qué se corrige este registro"
                   className="w-full px-4 py-2 border border-slate-200 rounded-lg" />
               </div>
+              {advertenciaCobertura && (
+                <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 text-amber-950 p-3 space-y-3 text-sm">
+                  <p className="font-bold">¿Autorizar modificación con menor cobertura?</p>
+                  <p>La corrección aumentará la deuda sin respaldo de ahorro. La deuda pendiente no se modificará. Revisa las cifras y captura nuevamente tu PIN para autorizar esta excepción.</p>
+                  <dl className="space-y-1.5">
+                    {[
+                      ['Aportación original', editingAhorro.monto_anterior],
+                      ['Aportación corregida', editingAhorro.ahorro_aportado],
+                      ['Ahorro actual del socio', advertenciaCobertura.saldo_antes],
+                      ['Ahorro después de corregir', advertenciaCobertura.saldo_despues],
+                      ['Deuda pendiente', advertenciaCobertura.deuda],
+                      ['Deuda sin respaldo actual', advertenciaCobertura.sin_respaldo_antes],
+                      ['Deuda sin respaldo después', advertenciaCobertura.sin_respaldo_despues]
+                    ].map(([etiqueta, valor], i) => (
+                      <div key={etiqueta} className="flex justify-between gap-3"><dt>{etiqueta}</dt>
+                        <dd className={'font-semibold whitespace-nowrap ' + (i===6 ? 'text-amber-800' : '')}>{formatCurrency(valor)}</dd></div>
+                    ))}
+                  </dl>
+                  <p className="text-xs">La autorización quedará registrada en el historial. Esta corrección no es un retiro de efectivo ni un pago al préstamo.</p>
+                </div>
+              )}
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Tu PIN administrativo (6 dígitos) *</label>
                 <input type="password" inputMode="numeric" autoComplete="off" required pattern="[0-9]{6}" maxLength={6}
@@ -1443,11 +1491,15 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
               </div>
               {edicionError && <p role="alert" className="text-red-700 bg-red-50 rounded-lg p-3 text-sm">{edicionError}</p>}
               <div className="flex flex-wrap justify-end gap-2">
+                {advertenciaCobertura && !edicionIncierta && (
+                  <button type="button" disabled={guardandoEdicion} onClick={volverACorregirAhorro}
+                    className="px-4 py-2 border border-slate-200 text-slate-700 rounded-xl font-medium">Volver a editar</button>
+                )}
                 <button type="button" onClick={cerrarEdicionAhorro} disabled={guardandoEdicion}
                   className="px-4 py-2 bg-slate-200 text-slate-800 rounded-xl font-medium">Cancelar</button>
                 <button type="submit" disabled={guardandoEdicion || !editingAhorro.motivo.trim() || editingAhorro.pin.length !== 6}
                   className="px-4 py-2 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700 disabled:opacity-50">
-                  {guardandoEdicion ? 'Autorizando...' : edicionIncierta ? 'Reintentar confirmación' : 'Autorizar modificación'}
+                  {guardandoEdicion ? 'Autorizando...' : edicionIncierta ? 'Reintentar confirmación' : advertenciaCobertura ? 'Autorizar con advertencia' : 'Autorizar modificación'}
                 </button>
               </div>
             </form>
@@ -1496,6 +1548,12 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                         ))}
                       </div>
                       <p className="text-sm text-slate-600 mt-3">Deuda al autorizar: {formatCurrency(m.deuda)}</p>
+                      {m.confirmacion_cobertura && (
+                        <div className="mt-2 rounded-lg bg-amber-50 border border-amber-200 p-2 text-sm text-amber-900">
+                          <p className="font-semibold">Excepción de cobertura autorizada con PIN</p>
+                          <p>Deuda sin respaldo: {formatCurrency(m.confirmacion_cobertura.sin_respaldo_antes)} → {formatCurrency(m.confirmacion_cobertura.sin_respaldo_despues)}</p>
+                        </div>
+                      )}
                       <p className="text-sm text-slate-700 mt-2 break-words"><span className="font-semibold">Motivo:</span> {m.motivo}</p>
                     </article>
                   ))}
