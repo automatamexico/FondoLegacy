@@ -1,3 +1,4 @@
+import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import { abrirVistaCorridaPrestamo } from '../utils/previewControlPrestamo';
 import SaldoPrestamo, { CAMPOS_PRESTAMO_SALDO, calcularSaldoActual, agruparSaldosPrestamos, leerFilasSaldoPrestamos, leerPrestamosSaldoSocio } from './SaldoPrestamo';
 import EstadoOrigenPago from './EstadoOrigenPago';
@@ -525,7 +526,7 @@ const verificarTasaPersistida = async (id, puntosEsperados) => {
     if (!Array.isArray(filas) || filas.length !== 1) return 'No se encontró el préstamo #' + id + ' para verificar la tasa.';
     const puntosGuardados = tasaPuntosBase(filas[0].interes);
     if (puntosGuardados !== puntosEsperados || Number(filas[0].motor_financiero_version) !== 1) {
-      return 'Préstamo #' + id + ': tasa confirmada ' + tasaTexto(puntosEsperados) + '%, tasa registrada ' + tasaTexto(puntosGuardados) + '% (motor versión ' + String(filas[0].motor_financiero_version ?? 'desconocida') + ').';
+      return 'ID interno del préstamo ' + id + ': tasa confirmada ' + tasaTexto(puntosEsperados) + '%, tasa registrada ' + tasaTexto(puntosGuardados) + '% (motor versión ' + String(filas[0].motor_financiero_version ?? 'desconocida') + ').';
     }
     return '';
   } catch {
@@ -4563,7 +4564,7 @@ if (garantiasParaGuardar.length > 0) {
           <table className="w-full min-w-[640px]">
                 <thead>
                   <tr className="border-b border-slate-200">
-                    <th className="text-left py-3 px-4 font-semibold text-slate-700">ID Préstamo</th>
+                    <th className="text-left py-3 px-4 font-semibold text-slate-700">Préstamo</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Monto Original</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Pago por periodo</th>
                     <th className="text-left py-3 px-4 font-semibold text-slate-700">Saldo pendiente</th>
@@ -4576,7 +4577,7 @@ if (garantiasParaGuardar.length > 0) {
                 <tbody>
                   {prestamosList.map((prestamo) => (
                     <tr key={prestamo.id_prestamo} className="border-b border-slate-100 hover:bg-slate-50">
-                      <td className="py-4 px-4 text-slate-700">{prestamo.id_prestamo}</td>
+                      <td className="py-4 px-4 text-slate-700"><span className="font-semibold">#{numeroPrestamoVisible(prestamo)}</span><span className="block text-xs text-slate-500">ID interno {prestamo.id_prestamo}</span></td>
                       <td className="py-4 px-4 font-bold text-slate-900">
                         {formatCurrency(parseFloat(prestamo.monto_solicitado) || 0)}
                       </td>
@@ -4838,7 +4839,7 @@ if (garantiasParaGuardar.length > 0) {
 
             <div>
               <p className="text-xs text-slate-500">
-                ID Préstamo
+                ID interno del préstamo
               </p>
               <p className="font-semibold">
                 {expedientePrestamo.id_prestamo || '—'}
