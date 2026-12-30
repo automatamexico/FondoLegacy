@@ -246,7 +246,7 @@ function HistorialGeneral({inicial,periodos,alCerrar}) {
         {loading?<p className="p-4 text-center text-slate-500">Cargando historial…</p>:error?<p className="text-sm text-red-700 p-3 bg-red-50 rounded-lg" role="alert">{error} <button type="button" className="underline ml-2" onClick={()=>setRevision(v=>v+1)}>Reintentar</button></p>:respuesta?.retiros.length===0?<p className="p-4 text-center text-slate-500">No se encontraron retiros en este periodo.</p>:respuesta&&<>
           <div className="overflow-x-auto hidden md:block">
             <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50"><tr>{['Fecha / folio','Socio','Monto retirado','Forma de retiro','Responsable / autorización','Nota'].map(h=><th key={h} className="px-3 py-3 font-semibold whitespace-nowrap">{h}</th>)}</tr></thead>
+              <thead className="bg-slate-50"><tr>{['Fecha / folio','Socio','Monto retirado','Forma de retiro','Registrado por / autorización','Nota'].map(h=><th key={h} className="px-3 py-3 font-semibold whitespace-nowrap">{h}</th>)}</tr></thead>
               <tbody>{respuesta.retiros.map(r=><tr key={r.id_retiro} className="border-b border-slate-100">
                 <td className="px-3 py-3 whitespace-nowrap">{fmtFechaLarga(r.fecha_retiro)}<p className="text-xs text-slate-500">#{r.id_retiro} · {horaHistorial(r.fecha_hora)}</p></td>
                 <td className="px-3 py-3 min-w-[150px]"><p className="font-medium">{r.socio_nombre}</p><p className="text-xs text-slate-500">Socio #{r.id_socio}</p></td>
@@ -260,7 +260,7 @@ function HistorialGeneral({inicial,periodos,alCerrar}) {
           <div className="md:hidden space-y-3">{respuesta.retiros.map(r=><article key={r.id_retiro} className="rounded-xl border border-slate-200 p-3 text-sm space-y-2">
             <div className="flex justify-between gap-2"><div><p className="font-semibold">{r.socio_nombre}</p><p className="text-xs text-slate-500">Socio #{r.id_socio} · Retiro #{r.id_retiro}</p></div><strong className="text-blue-700 text-base">{fmtMoney(r.monto_retirado)}</strong></div>
             <p>{fmtFechaLarga(r.fecha_retiro)} · {horaHistorial(r.fecha_hora)} · {r.forma_retiro||'—'}</p>
-            <div className="border-t pt-2"><p className="text-xs text-slate-500">Responsable</p><ResponsableRetiro retiro={r}/></div>
+            <div className="border-t pt-2"><p className="text-xs text-slate-500">Registrado por</p><ResponsableRetiro retiro={r}/></div>
             {r.nota&&<p className="text-xs text-slate-600 break-words">{r.nota}</p>}
           </article>)}</div>
           <div className="flex flex-wrap gap-3 justify-between items-center text-sm text-slate-600">
@@ -716,7 +716,7 @@ const ahorroDisponible = useMemo(
           </div>
 
           <div className="border-t border-slate-200 pt-2">
-            <p className="text-xs text-slate-500">Responsable</p>
+            <p className="text-xs text-slate-500">Registrado por</p>
             <p className="text-sm font-semibold text-slate-900">{r.actor_usuario==null?'Sin registro previo':(r.actor_nombre||'Nombre no registrado')+' · Admin #'+r.actor_usuario}</p>
             {r.excepcion!=null&&<p className={r.excepcion?'text-xs font-medium text-amber-700':'text-xs text-emerald-700'}>{r.excepcion?'Excepción autorizada con PIN':'Retiro ordinario'}</p>}
             {r.excepcion&&<p className="text-xs text-slate-600">Deuda: {fmtMoney(r.deuda_antes)} · Límite ordinario: {fmtMoney(r.limite_antes)}</p>}
@@ -756,7 +756,7 @@ const ahorroDisponible = useMemo(
             Forma de retiro
           </th>
 
-          <th className="text-left py-2 px-3">Responsable / autorización</th>
+          <th className="text-left py-2 px-3">Registrado por / autorización</th>
           <th className="text-left py-2 px-3">
             Nota
           </th>
