@@ -1,3 +1,5 @@
+import ImportePrivado from './ImportePrivado';
+import { useResponsablesMovimientos } from '../utils/responsablesMovimientos';
 import ComprobantesIngresoPrestamo, { SelectorComprobanteIngreso, guardarComprobanteIngreso } from './ComprobantesIngresoPrestamo';
 import { abrirVistaCorridaPrestamo } from '../utils/previewControlPrestamo';
 import SaldoPrestamo, { CAMPOS_PRESTAMO_SALDO, calcularSaldoActual, agruparSaldosPrestamos, leerFilasSaldoPrestamos, leerPrestamosSaldoSocio } from './SaldoPrestamo';
@@ -781,6 +783,7 @@ const currentUser = (() => {
 const currentUserId = currentUser?.id || null;
 const currentUserName = currentUser?.name || 'USUARIO DESCONOCIDO';
 const currentUserRole = currentUser?.role || '';
+const responsablePagoPrestamo = useResponsablesMovimientos('pago', currentUserRole === 'admin' && showDetailsModal ? historialPagosPrestamo.filter(p => String(p.estatus || '').toLowerCase() === 'pagado').map(p => p.id_pago) : []);
 
  const [newPrestamo, setNewPrestamo] = useState({
   id_socio: '',
@@ -4415,7 +4418,7 @@ if (garantiasParaGuardar.length > 0) {
             </div>
             <div>
               <h3 className="font-semibold text-slate-900">Total de Dinero Prestado</h3>
-              <p className="text-xl md:text-2xl font-bold text-purple-600">{formatCurrency(totalDineroPrestado)}</p>
+              <ImportePrivado valor={formatCurrency(totalDineroPrestado)} className="text-xl md:text-2xl font-bold text-purple-600" />
             </div>
           </div>
         </div>
@@ -5924,6 +5927,11 @@ const fechaShow =
                           </p>
                         </div>
 
+                        {currentUserRole === 'admin' && pagado && <div>
+                          <p className="text-xs text-slate-500">Registrado por</p>
+                          <p className="font-medium text-slate-900">{responsablePagoPrestamo(pago.id_pago)}</p>
+                        </div>}
+
                         <div>
                           <p className="text-xs text-slate-500">
                             Monto programado
@@ -6033,6 +6041,7 @@ const fechaShow =
                         Estatus
                       </th>
 
+                      {currentUserRole === 'admin' && <th className="text-left py-3 px-3">Registrado por</th>}
                       <th className="text-left py-3 px-3">
                         Acción
                       </th>
@@ -6114,6 +6123,7 @@ const fechaShow =
                               <EstadoOrigenPago pago={pago}/>
                             </td>
 
+                            {currentUserRole === 'admin' && <td className="py-3 px-3 min-w-[150px]">{pagado ? responsablePagoPrestamo(pago.id_pago) : '—'}</td>}
                             <td className="py-3 px-3">
                               {!pagado ? (
                                 <button
