@@ -1,3 +1,5 @@
+import ImportePrivado from './ImportePrivado';
+import { useResponsablesMovimientos } from '../utils/responsablesMovimientos';
 import { authenticatedFetch as fetch, supabase } from '../supabaseClient';
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { convertirFechaHoraLocal, obtenerFechaLocal, obtenerFechaHoraLocalISO } from '../utils/dateFormatter';
@@ -407,6 +409,7 @@ const AhorrosModule = ({ idSocio: propIdSocio }) => {
   const [socioParaRetiro, setSocioParaRetiro] = useState(null);
 
   const currentUserRole = localStorage.getItem('currentUser') ? JSON.parse(localStorage.getItem('currentUser')).role : '';
+  const responsableAhorro = useResponsablesMovimientos('ahorro', currentUserRole === 'admin' && showDetailsModal ? (selectedSocioAhorros?.ahorros_detalles || []).map(a => a.id_ahorro) : []);
 
   useEffect(() => {
     fetchGlobalAhorroStats();
@@ -1084,7 +1087,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
             </div>
             <div>
               <h3 className="font-semibold text-slate-900">Ahorro Acumulado</h3>
-              <p className="text-2xl font-bold text-blue-600">{formatCurrency(totalAhorroAcumulado)}</p>
+              <ImportePrivado valor={formatCurrency(totalAhorroAcumulado)} className="text-2xl font-bold text-blue-600" />
             </div>
           </div>
         </div>
@@ -1358,7 +1361,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
       {/* Modal para Ver Detalles de Ahorros */}
       {showDetailsModal && selectedSocioAhorros && !showEditModal && !historialAhorros && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl shadow-xl p-4 md:p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl p-4 md:p-6 max-w-5xl w-full max-h-[90vh] overflow-y-auto">
             <h3 className="text-xl font-bold text-slate-900 mb-4">Detalles de Ahorros para {selectedSocioAhorros.nombre_completo}</h3>
             <div className="overflow-x-auto mb-4">
               <table className="w-full">
@@ -1369,6 +1372,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Forma de pago</th>
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Fecha</th>
                     <th className="text-left py-2 px-3 font-semibold text-slate-700">Hora de registro</th>
+                    {currentUserRole === 'admin' && <th className="text-left py-2 px-3 font-semibold text-slate-700">Registrado por</th>}
                     {currentUserRole === 'admin' && <th className="text-left py-2 px-3 font-semibold text-slate-700">Acciones</th>}
                   </tr>
                 </thead>
@@ -1384,6 +1388,7 @@ fecha_hora: `${obtenerFechaLocal()}T${new Date().toTimeString().slice(0, 8)}-06:
                         <td className="py-2 px-3 text-slate-700">{textoFormaPagoAhorro(ahorro)}</td>
                         <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{fechaAhorroTexto(ahorro.fecha, fecha)}</td>
                         <td className="py-2 px-3 text-slate-700">{hora}</td>
+                        {currentUserRole === 'admin' && <td className="py-2 px-3 text-slate-700 min-w-[150px]">{responsableAhorro(ahorro.id_ahorro)}</td>}
                         {currentUserRole === 'admin' && <td className="py-2 px-3">
                           {puedeEditarAportacion(ahorro) ?
                             <button type="button" onClick={() => handleEditarAhorro(ahorro)} disabled={loading}
