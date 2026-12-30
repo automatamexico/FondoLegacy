@@ -1,3 +1,4 @@
+import { useResponsablesMovimientos } from '../utils/responsablesMovimientos';
 import { numeroPrestamoVisible } from '../utils/numeroPrestamoVisible';
 import SaldoPrestamo, { CAMPOS_PRESTAMO_SALDO, calcularSaldoActual, agruparSaldosPrestamos, leerFilasSaldoPrestamos, leerPrestamosSaldoSocio } from './SaldoPrestamo';
 import EstadoOrigenPago from './EstadoOrigenPago';
@@ -173,8 +174,9 @@ const nombreSocioTarjeta = (pago) => pago.socio
   : 'Socio no localizado';
 const sumaTarjeta = (filas, pagado) => filas.reduce((s,p)=>s+Math.round(Number((pagado?p.monto_pagado:p.monto_pago)||0)*100),0)/100;
 
-const DetalleTarjetaPagos = ({ tipo, filas, cargando, error, cerrar }) => {
+const DetalleTarjetaPagos = ({ tipo, filas, cargando, error, cerrar, esAdmin }) => {
   const tarjeta = TARJETAS_PAGOS[tipo];
+  const responsableTarjeta = useResponsablesMovimientos('pago', esAdmin && tarjeta.pagado ? filas.map(p => p.id_pago) : []);
   return (
     <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-label={tarjeta.titulo}>
       <div className="bg-white rounded-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto shadow-xl">
@@ -195,6 +197,7 @@ const DetalleTarjetaPagos = ({ tipo, filas, cargando, error, cerrar }) => {
                   <th className="py-3 px-3">Socio</th><th className="py-3 px-3">Préstamo / pago</th>
                   <th className="py-3 px-3">{tarjeta.pagado?'Fecha de pago':'Fecha programada'}</th>
                   <th className="py-3 px-3 text-right">{tarjeta.pagado?'Monto pagado':'Monto pendiente'}</th>
+                  {esAdmin && tarjeta.pagado && <th className="py-3 px-3">Registrado por</th>}
                 </tr></thead>
                 <tbody>{filas.map(pago=>(
                   <tr key={pago.id_pago} className="border-b border-slate-100">
@@ -204,6 +207,7 @@ const DetalleTarjetaPagos = ({ tipo, filas, cargando, error, cerrar }) => {
                       ? (pago.fecha_hora_pago ? fmtFechaHoraLarga(pago.fecha_hora_pago) : fmtLongDate(pago.fecha_pago))
                       : fmtLongDate(pago.fecha_programada)}</td>
                     <td className="px-3 py-3 text-right font-semibold tabular-nums">{fmtMoney(tarjeta.pagado?pago.monto_pagado:pago.monto_pago)}</td>
+                    {esAdmin && tarjeta.pagado && <td className="px-3 py-3">{responsableTarjeta(pago.id_pago)}</td>}
                   </tr>
                 ))}</tbody>
               </table>
@@ -360,6 +364,15 @@ const [ordenHistorial, setOrdenHistorial] = useState({
   campo: 'fecha',
   direccion: 'desc',
 });
+  // Identidad del operador: solo se muestra en detalles administrativos.
+  const esAdminResponsables = (() => {
+    try { return JSON.parse(localStorage.getItem('currentUser') || '{}')?.role === 'admin'; }
+    catch { return false; }
+  })();
+  const responsablePago = useResponsablesMovimientos('pago', esAdminResponsables ? [
+    ...(showPagoModal ? pagosProgramados.filter(p => String(p.estatus || '').toLowerCase() === 'pagado').map(p => p.id_pago) : []),
+    ...(showHistorialPagosModal ? historialPagosSocio.map(p => p.id_pago) : [])
+  ] : []);
   // Sugerencias de socios
   useEffect(() => {
     const run = async () => {
@@ -876,7 +889,7 @@ const pagosVencidosAgrupados = useMemo(() => {
       </div>
 
       {dashError && <button type="button" onClick={refrescarTarjetas} className="text-sm text-blue-700 underline">Reintentar métricas</button>}
-      {detalleTarjeta && <DetalleTarjetaPagos tipo={detalleTarjeta} filas={filasDetalleTarjeta}
+      {detalleTarjeta && <DetalleTarjetaPagos tipo={detalleTarjeta} filas={filasDetalleTarjeta} esAdmin={esAdminResponsables}
         cargando={cargandoDetalleTarjeta} error={errorDetalleTarjeta} cerrar={cerrarDetalleTarjeta} />}
       {/* === BUSCAR SOCIO (solo input + flujo Prestamos/Pago) === */}
       <div className="bg-white rounded-2xl border border-slate-200 p-6">
@@ -1627,6 +1640,11 @@ const pagosVencidosAgrupados = useMemo(() => {
             </p>
           </div>
 
+          {esAdminResponsables && isPagado && <div>
+            <p className="text-xs text-slate-500">Registrado por</p>
+            <p className="font-medium text-slate-900">{responsablePago(row.id_pago)}</p>
+          </div>}
+
           {row.nota && (
             <button
               type="button"
@@ -1674,6 +1692,7 @@ const pagosVencidosAgrupados = useMemo(() => {
           <th className="text-left py-2 px-3">
             Forma de pago
           </th>
+          {esAdminResponsables && <th className="text-left py-2 px-3">Registrado por</th>}
           <th className="text-left py-2 px-3">Nota</th>
           <th className="text-left py-2 px-3">Estatus</th>
           <th className="text-left py-2 px-3">Acción</th>
@@ -1726,6 +1745,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                 {origenPago(row)}
               </td>
 
+              {esAdminResponsables && <td className="py-2 px-3 min-w-[150px]">{isPagado ? responsablePago(row.id_pago) : '—'}</td>}
               <td className="py-2 px-3">
                 {row.nota ? (
                   <button
@@ -2128,6 +2148,11 @@ const pagosVencidosAgrupados = useMemo(() => {
                         </p>
                       </div>
 
+                      {esAdminResponsables && <div>
+                        <p className="text-xs text-slate-500">Registrado por</p>
+                        <p className="font-medium text-slate-900">{responsablePago(pago.id_pago)}</p>
+                      </div>}
+
                       {pago.nota && (
                         <button
                           type="button"
@@ -2211,6 +2236,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                         Forma de pago
                       </th>
 
+                      {esAdminResponsables && <th className="text-left py-3 px-3">Registrado por</th>}
                       <th className="text-left py-3 px-3">
                         Nota
                       </th>
@@ -2269,6 +2295,7 @@ const pagosVencidosAgrupados = useMemo(() => {
                             <EstadoOrigenPago pago={pago}/>
                           </td>
 
+                          {esAdminResponsables && <td className="py-3 px-3 min-w-[150px]">{responsablePago(pago.id_pago)}</td>}
                           <td className="py-3 px-3">
                             {pago.nota ? (
                               <button
